@@ -22,7 +22,8 @@ import {
   roundTime,
   findActiveLineIndex,
   getSyncStats,
-  createInstrumentalLine
+  createInstrumentalLine,
+  isInstrumentalLine
 } from './syncManager.js';
 import { VideoExporter, pickSupportedVideoMimeType } from './videoExporter.js';
 
@@ -32,6 +33,7 @@ const state = {
   currentSong: null,
   activeTab: 'library', // 'library' | 'sync' | 'karaoke'
   targetSyncIndex: 0,
+  editingSyncIndex: -1,
   lastActiveKaraokeIndex: -2,
   isKaraokeMode: false,
   vocalIntensity: 100,
@@ -687,6 +689,7 @@ async function loadSong(songId) {
 
   state.currentSong = song;
   state.lastActiveKaraokeIndex = -2;
+  state.editingSyncIndex = -1;
 
   // Ubicar el cursor de sincronización en la primera línea sin tiempo
   const firstUnsynced = song.lyrics.findIndex((l) => l.time === null || !Number.isFinite(l.time));
@@ -854,31 +857,114 @@ function renderSyncStudio() {
   lyrics.forEach((line, index) => {
     const isTarget = index === state.targetSyncIndex;
     const isSynced = line.time !== null && Number.isFinite(line.time);
+    const isEditing = index === state.editingSyncIndex;
 
     const item = document.createElement('div');
-    item.className = `sync-line-item${isTarget ? ' target' : ''}${isSynced ? ' synced' : ''}${line.isInstrumental ? ' instrumental' : ''}`;
+    item.className = `sync-line-item${isTarget ? ' target' : ''}${isSynced ? ' synced' : ''}${line.isInstrumental ? ' instrumental' : ''}${isEditing ? ' editing' : ''}`;
     item.dataset.index = String(index);
 
     const top = document.createElement('div');
     top.className = 'sync-line-top';
 
-    const textEl = document.createElement('div');
-    textEl.className = 'sync-line-text';
-    textEl.textContent = line.text;
-    textEl.addEventListener('click', () => {
-      state.targetSyncIndex = index;
-      if (isSynced) {
-        engine.seek(line.time);
-      }
-      renderSyncStudio();
-      scrollTargetSyncLineIntoView();
-    });
+    if (isEditing) {
+      const editWrap = document.createElement('div');
+      editWrap.className = 'sync-edit-wrap';
 
-    const numBadge = document.createElement('span');
-    numBadge.className = 'badge';
-    numBadge.textContent = `#${index + 1}`;
+      const editInput = document.createElement('input');
+      editInput.type = 'text';
+      editInput.className = 'sync-edit-input';
+      editInput.value = line.text;
+      editInput.setAttribute('aria-label', `Editar texto línea ${index + 1}`);
 
-    top.append(textEl, numBadge);
+      const saveEdit = async () => {
+        const cleaned = editInput.value.trim();
+        if (!cleaned) {
+          showToast('La línea no puede quedar vacía.');
+          editInput.focus();
+          return;
+        }
+        line.text = cleaned;
+        line.isInstrumental = isInstrumentalLine(cleaned);
+        state.editingSyncIndex = -1;
+        await persistCurrentLyrics();
+        renderSyncStudio();
+        renderKaraokeLyrics();
+        showToast('Letra actualizada.');
+      };
+
+      const cancelEdit = () => {
+        state.editingSyncIndex = -1;
+        renderSyncStudio();
+      };
+
+      editInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          saveEdit();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          cancelEdit();
+        }
+      });
+
+      const editActions = document.createElement('div');
+      editActions.className = 'sync-edit-actions';
+
+      const btnSave = document.createElement('button');
+      btnSave.type = 'button';
+      btnSave.className = 'sync-edit-btn save';
+      btnSave.textContent = '✓ Guardar';
+      btnSave.addEventListener('click', saveEdit);
+
+      const btnCancel = document.createElement('button');
+      btnCancel.type = 'button';
+      btnCancel.className = 'sync-edit-btn';
+      btnCancel.textContent = 'Cancelar';
+      btnCancel.addEventListener('click', cancelEdit);
+
+      editActions.append(btnSave, btnCancel);
+      editWrap.append(editInput, editActions);
+      top.append(editWrap);
+
+      setTimeout(() => {
+        editInput.focus();
+        editInput.select();
+      }, 20);
+    } else {
+      const textEl = document.createElement('div');
+      textEl.className = 'sync-line-text';
+      textEl.textContent = line.text;
+      textEl.addEventListener('click', () => {
+        state.targetSyncIndex = index;
+        if (isSynced) {
+          engine.seek(line.time);
+        }
+        renderSyncStudio();
+        scrollTargetSyncLineIntoView();
+      });
+
+      const topRight = document.createElement('div');
+      topRight.className = 'sync-line-top-right';
+
+      const btnEditText = document.createElement('button');
+      btnEditText.type = 'button';
+      btnEditText.className = 'sync-edit-trigger';
+      btnEditText.title = 'Editar letra de esta línea';
+      btnEditText.setAttribute('aria-label', `Editar letra línea ${index + 1}`);
+      btnEditText.textContent = '✎';
+      btnEditText.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.editingSyncIndex = index;
+        renderSyncStudio();
+      });
+
+      const numBadge = document.createElement('span');
+      numBadge.className = 'badge';
+      numBadge.textContent = `#${index + 1}`;
+
+      topRight.append(btnEditText, numBadge);
+      top.append(textEl, topRight);
+    }
 
     const controls = document.createElement('div');
     controls.className = 'sync-line-controls';
@@ -939,7 +1025,9 @@ function renderSyncStudio() {
     el.syncLyricsList.appendChild(item);
   });
 
-  scrollTargetSyncLineIntoView();
+  if (state.editingSyncIndex === -1) {
+    scrollTargetSyncLineIntoView();
+  }
 }
 
 function scrollTargetSyncLineIntoView() {

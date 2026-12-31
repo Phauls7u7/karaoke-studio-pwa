@@ -536,6 +536,78 @@ button:active,
   word-wrap: break-word;
 }
 
+.sync-line-top-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sync-edit-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 8px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 0.95rem;
+}
+
+.sync-edit-trigger:hover,
+.sync-edit-trigger:active {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.sync-edit-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.sync-edit-input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--bg-amoled);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.sync-edit-input:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-dim);
+}
+
+.sync-edit-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.sync-edit-btn {
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: 8px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.sync-edit-btn.save {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #000000;
+}
+
 .sync-line-controls {
   display: flex;
   align-items: center;
