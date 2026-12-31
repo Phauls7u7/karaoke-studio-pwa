@@ -11,6 +11,9 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@600;800&family=Montserrat:wght@600;800&family=Oswald:wght@500;700&family=Playfair+Display:wght@500;700&family=Poppins:wght@500;700&family=Space+Mono:wght@400;700&display=swap" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -322,6 +325,33 @@
             <div class="segmented-group" role="group" aria-label="Audio del video">
               <button type="button" class="seg-btn active" data-export-audio="karaoke">Karaoke</button>
               <button type="button" class="seg-btn" data-export-audio="original">Original</button>
+            </div>
+          </div>
+
+          <div class="export-select-grid">
+            <div class="export-select-field">
+              <label for="exportFontSelect">Fuente de letra</label>
+              <select id="exportFontSelect" class="export-select">
+                <option value="modern">Moderna (Inter)</option>
+                <option value="montserrat">Impacto (Montserrat)</option>
+                <option value="oswald">Condensada (Oswald)</option>
+                <option value="playfair">Elegante (Playfair)</option>
+                <option value="poppins">Redondeada (Poppins)</option>
+                <option value="mono">Máquina (Space Mono)</option>
+              </select>
+            </div>
+
+            <div class="export-select-field">
+              <label for="exportAnimSelect">Animación</label>
+              <select id="exportAnimSelect" class="export-select">
+                <option value="slideUp">Subir suave</option>
+                <option value="fade">Fade suave</option>
+                <option value="zoom">Zoom Pop</option>
+                <option value="focus">Enfoque suave</option>
+                <option value="typewriter">Máquina de escribir</option>
+                <option value="karaokeFill">Barrido Karaoke</option>
+                <option value="none">Sin animación</option>
+              </select>
             </div>
           </div>
 

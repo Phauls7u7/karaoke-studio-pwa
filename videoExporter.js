@@ -1,23 +1,79 @@
 /**
  * videoExporter.js
- * Exportador ultrarrápido de video karaoke MP4 (offline, más rápido que en tiempo real).
- *
- * Estrategia dual:
- *  1) Ruta RÁPIDA (WebCodecs + mp4-muxer + OfflineAudioContext):
- *     Decodifica y procesa el audio offline y codifica fotogramas Canvas con aceleración
- *     por hardware sin reproducir la canción en tiempo real.
- *  2) Fallback automático (MediaRecorder):
- *     Si el navegador no soporta WebCodecs H.264/AAC, usa la grabación estándar.
+ * Exportador HD (1080p) ultrarrápido de video karaoke MP4 con fondo AMOLED puro (#000000).
+ * Sin sombreado central, sin título, sin barra de progreso ni marcas de agua:
+ * únicamente fondo negro puro + letra HD personalizable (fuente y animación) + audio.
  */
 
 import { findActiveLineIndex, formatTime } from './syncManager.js';
 import { Muxer, ArrayBufferTarget } from './vendor/mp4-muxer.mjs';
 
 export const ASPECT_PRESETS = {
-  '9:16': { width: 720, height: 1280, label: 'Vertical 9:16' },
-  '16:9': { width: 1280, height: 720, label: 'Horizontal 16:9' },
-  '1:1': { width: 720, height: 720, label: 'Cuadrado 1:1' }
+  '9:16': { width: 1080, height: 1920, label: 'Vertical 9:16 (HD)' },
+  '16:9': { width: 1920, height: 1080, label: 'Horizontal 16:9 (HD)' },
+  '1:1': { width: 1080, height: 1080, label: 'Cuadrado 1:1 (HD)' }
 };
+
+export const FONT_PRESETS = {
+  modern: {
+    id: 'modern',
+    label: 'Moderna (Inter)',
+    family: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    weightActive: 800,
+    weightSecondary: 600,
+    loadSpec: '800 64px "Inter"'
+  },
+  montserrat: {
+    id: 'montserrat',
+    label: 'Impacto (Montserrat)',
+    family: '"Montserrat", "Inter", "Segoe UI", Arial, sans-serif',
+    weightActive: 800,
+    weightSecondary: 600,
+    loadSpec: '800 64px "Montserrat"'
+  },
+  oswald: {
+    id: 'oswald',
+    label: 'Condensada (Oswald)',
+    family: '"Oswald", "Arial Narrow", "Roboto Condensed", sans-serif',
+    weightActive: 700,
+    weightSecondary: 500,
+    loadSpec: '700 64px "Oswald"'
+  },
+  playfair: {
+    id: 'playfair',
+    label: 'Elegante (Playfair)',
+    family: '"Playfair Display", Georgia, "Times New Roman", serif',
+    weightActive: 700,
+    weightSecondary: 500,
+    loadSpec: '700 64px "Playfair Display"'
+  },
+  poppins: {
+    id: 'poppins',
+    label: 'Redondeada (Poppins)',
+    family: '"Poppins", "Inter", "Segoe UI", sans-serif',
+    weightActive: 700,
+    weightSecondary: 500,
+    loadSpec: '700 64px "Poppins"'
+  },
+  mono: {
+    id: 'mono',
+    label: 'Máquina (Space Mono)',
+    family: '"Space Mono", ui-monospace, "Courier New", monospace',
+    weightActive: 700,
+    weightSecondary: 400,
+    loadSpec: '700 56px "Space Mono"'
+  }
+};
+
+export const ANIMATION_PRESETS = [
+  { id: 'slideUp', label: 'Subir suave' },
+  { id: 'fade', label: 'Fade suave' },
+  { id: 'zoom', label: 'Zoom Pop' },
+  { id: 'focus', label: 'Enfoque suave' },
+  { id: 'typewriter', label: 'Máquina de escribir' },
+  { id: 'karaokeFill', label: 'Barrido Karaoke' },
+  { id: 'none', label: 'Sin animación' }
+];
 
 export function hasWebCodecsSupport() {
   return (
@@ -31,7 +87,6 @@ export function hasWebCodecsSupport() {
 
 /**
  * Detecta el mejor formato de video soportado por el navegador, priorizando MP4 (H.264 + AAC).
- * @returns {{ mimeType: string, extension: string, isMp4: boolean, isFast: boolean }}
  */
 export function pickSupportedVideoMimeType() {
   if (hasWebCodecsSupport()) {
@@ -66,6 +121,32 @@ export function pickSupportedVideoMimeType() {
 }
 
 /**
+ * Intenta asegurar que la fuente seleccionada esté cargada antes de renderizar en Canvas.
+ */
+export async function ensureFontLoaded(fontId) {
+  const preset = FONT_PRESETS[fontId] || FONT_PRESETS.modern;
+  if (typeof document === 'undefined' || !document.fonts?.load) return;
+  try {
+    await Promise.race([
+      document.fonts.load(preset.loadSpec),
+      new Promise((resolve) => setTimeout(resolve, 1200))
+    ]);
+  } catch (_) {}
+}
+
+function easeOutCubic(t) {
+  const clamped = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - clamped, 3);
+}
+
+function easeOutBack(t) {
+  const clamped = Math.max(0, Math.min(1, t));
+  const c1 = 1.4;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(clamped - 1, 3) + c1 * Math.pow(clamped - 1, 2);
+}
+
+/**
  * Divide un texto en líneas que quepan dentro de maxWidth usando ctx.measureText.
  */
 function wrapText(ctx, text, maxWidth) {
@@ -87,214 +168,270 @@ function wrapText(ctx, text, maxWidth) {
 }
 
 /**
- * Dibuja un rectángulo con esquinas redondeadas compatible con navegadores antiguos.
+ * Calcula la duración estimada de la línea activa para animaciones progresivas.
  */
-function drawRoundRect(ctx, x, y, w, h, r) {
-  const radius = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.arcTo(x + w, y, x + w, y + h, radius);
-  ctx.arcTo(x + w, y + h, x, y + h, radius);
-  ctx.arcTo(x, y + h, x, y, radius);
-  ctx.arcTo(x, y, x + w, y, radius);
-  ctx.closePath();
+function getActiveLineTiming(lyrics, activeIdx, currentTime, endTime) {
+  if (activeIdx < 0 || !lyrics[activeIdx]) {
+    return { elapsed: 0, duration: 2.5, progress: 0 };
+  }
+  const start = Number.isFinite(lyrics[activeIdx].time) ? lyrics[activeIdx].time : currentTime;
+  let nextStart = endTime;
+  for (let i = activeIdx + 1; i < lyrics.length; i++) {
+    if (lyrics[i].time !== null && Number.isFinite(lyrics[i].time) && lyrics[i].time > start) {
+      nextStart = lyrics[i].time;
+      break;
+    }
+  }
+  const duration = Math.max(0.6, nextStart - start);
+  const elapsed = Math.max(0, currentTime - start);
+  const progress = Math.max(0, Math.min(1, elapsed / duration));
+  return { elapsed, duration, progress };
 }
 
 /**
- * Renderiza un fotograma completo del reproductor karaoke en el canvas indicado.
+ * Dibuja las líneas de texto envueltas aplicando la animación seleccionada.
  */
-export function renderKaraokeFrame(ctx, width, height, song, currentTime, startTime, endTime, isKaraokeAudio) {
-  const isPortrait = height > width;
-  const minSide = Math.min(width, height);
-  const padX = Math.round(width * 0.08);
-  const maxTextWidth = width - padX * 2;
+function drawAnimatedActiveLines(ctx, width, centerY, wrapped, lineGap, activeSize, animationId, timing, isBeforeStart, isInstrumental) {
+  const blockHeight = wrapped.length * lineGap;
+  const startY = centerY - blockHeight / 2 + lineGap / 2;
 
-  // Fondo AMOLED negro puro
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, width, height);
+  const baseColor = isInstrumental ? '#00E5FF' : '#FFFFFF';
+  const enterDur = 0.42; // segundos para la entrada suave
+  const enterT = Math.min(1, timing.elapsed / enterDur);
+  const eased = easeOutCubic(enterT);
 
-  // Resplandor radial sutil en cian eléctrico
-  const glow = ctx.createRadialGradient(
-    width / 2,
-    height * 0.5,
-    minSide * 0.05,
-    width / 2,
-    height * 0.5,
-    minSide * 0.65
-  );
-  glow.addColorStop(0, 'rgba(0, 229, 255, 0.11)');
-  glow.addColorStop(0.55, 'rgba(0, 229, 255, 0.03)');
-  glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, width, height);
-
-  // Encabezado: Título, artista y etiqueta de modo
-  const topY = Math.round(height * (isPortrait ? 0.07 : 0.08));
+  ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  const titleSize = Math.round(minSide * 0.044);
-  ctx.font = `700 ${titleSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.fillStyle = '#FFFFFF';
-  const titleLines = wrapText(ctx, song?.title || 'Karaoke Studio', maxTextWidth);
-  ctx.fillText(titleLines[0], width / 2, topY);
-
-  const artistSize = Math.round(minSide * 0.028);
-  ctx.font = `500 ${artistSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.fillStyle = '#9A9A9A';
-  ctx.fillText(song?.artist || 'Artista desconocido', width / 2, topY + titleSize * 1.15);
-
-  // Pill de modo (KARAOKE / ORIGINAL)
-  const pillText = isKaraokeAudio ? 'KARAOKE' : 'ORIGINAL';
-  const pillFontSize = Math.round(minSide * 0.022);
-  ctx.font = `700 ${pillFontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  const pillW = ctx.measureText(pillText).width + 28;
-  const pillH = Math.round(pillFontSize * 1.85);
-  const pillX = (width - pillW) / 2;
-  const pillY = topY + titleSize * 1.75;
-
-  drawRoundRect(ctx, pillX, pillY, pillW, pillH, pillH / 2);
-  ctx.fillStyle = isKaraokeAudio ? 'rgba(0, 229, 255, 0.16)' : 'rgba(255, 255, 255, 0.1)';
-  ctx.fill();
-  ctx.strokeStyle = isKaraokeAudio ? 'rgba(0, 229, 255, 0.55)' : 'rgba(255, 255, 255, 0.2)';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  ctx.fillStyle = isKaraokeAudio ? '#00E5FF' : '#FFFFFF';
-  ctx.fillText(pillText, width / 2, pillY + pillH / 2 + 1);
-
-  // Letras sincronizadas centradas verticalmente
-  const lyrics = Array.isArray(song?.lyrics) ? song.lyrics : [];
-  const centerY = height * 0.51;
-
-  if (lyrics.length === 0) {
-    ctx.font = `600 ${Math.round(minSide * 0.045)}px Inter, sans-serif`;
-    ctx.fillStyle = '#9A9A9A';
-    ctx.fillText(song?.title || '♪', width / 2, centerY);
-  } else {
-    const activeIdx = findActiveLineIndex(lyrics, currentTime);
-    const activeSize = Math.round(minSide * (isPortrait ? 0.068 : 0.064));
-    const secondarySize = Math.round(activeSize * 0.68);
-    const lineGap = Math.round(activeSize * 1.25);
-
-    const displayIdx = activeIdx >= 0 ? activeIdx : 0;
-    const isBeforeStart = activeIdx === -1;
-    const activeLine = lyrics[displayIdx];
-
-    ctx.save();
-    ctx.font = `800 ${activeSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    const activeWrapped = wrapText(ctx, activeLine.text, maxTextWidth).slice(0, 3);
-    const activeBlockHeight = activeWrapped.length * lineGap;
-    const activeStartY = centerY - activeBlockHeight / 2 + lineGap / 2;
-
-    if (isBeforeStart) {
-      ctx.globalAlpha = 0.45;
-      ctx.fillStyle = '#FFFFFF';
-    } else if (activeLine.isInstrumental) {
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = '#00E5FF';
-      ctx.shadowColor = 'rgba(0, 229, 255, 0.45)';
-      ctx.shadowBlur = 20;
-    } else {
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = '#FFFFFF';
-      ctx.shadowColor = 'rgba(0, 229, 255, 0.32)';
-      ctx.shadowBlur = 20;
-    }
-
-    activeWrapped.forEach((txt, i) => {
-      ctx.fillText(txt, width / 2, activeStartY + i * lineGap);
-    });
+  if (isBeforeStart) {
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = '#FFFFFF';
+    wrapped.forEach((txt, i) => ctx.fillText(txt, width / 2, startY + i * lineGap));
     ctx.restore();
+    return;
+  }
 
-    // Línea anterior
-    if (activeIdx > 0) {
-      const prevLine = lyrics[activeIdx - 1];
-      ctx.save();
-      ctx.font = `600 ${secondarySize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-      ctx.globalAlpha = 0.22;
-      ctx.fillStyle = prevLine.isInstrumental ? '#00E5FF' : '#FFFFFF';
-      const prevWrapped = wrapText(ctx, prevLine.text, maxTextWidth).slice(-2);
-      const prevGap = Math.round(secondarySize * 1.28);
-      const prevBottomY = centerY - activeBlockHeight / 2 - prevGap * 0.9;
-      prevWrapped.reverse().forEach((txt, i) => {
-        ctx.fillText(txt, width / 2, prevBottomY - i * prevGap);
-      });
-      ctx.restore();
+  switch (animationId) {
+    case 'fade': {
+      ctx.globalAlpha = Math.max(0.05, eased);
+      ctx.fillStyle = baseColor;
+      wrapped.forEach((txt, i) => ctx.fillText(txt, width / 2, startY + i * lineGap));
+      break;
     }
 
-    // Próxima línea
-    const nextIdx = displayIdx + 1;
-    if (nextIdx < lyrics.length) {
-      const nextLine = lyrics[nextIdx];
-      ctx.save();
-      ctx.font = `600 ${secondarySize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-      ctx.globalAlpha = isBeforeStart ? 0.22 : 0.45;
-      ctx.fillStyle = nextLine.isInstrumental ? '#00E5FF' : '#FFFFFF';
-      const nextWrapped = wrapText(ctx, nextLine.text, maxTextWidth).slice(0, 2);
-      const nextGap = Math.round(secondarySize * 1.28);
-      const nextTopY = centerY + activeBlockHeight / 2 + nextGap * 0.9;
-      nextWrapped.forEach((txt, i) => {
-        ctx.fillText(txt, width / 2, nextTopY + i * nextGap);
-      });
-      ctx.restore();
+    case 'slideUp': {
+      const offsetY = (1 - eased) * activeSize * 0.65;
+      ctx.globalAlpha = Math.max(0.08, eased);
+      ctx.fillStyle = baseColor;
+      wrapped.forEach((txt, i) => ctx.fillText(txt, width / 2, startY + i * lineGap + offsetY));
+      break;
+    }
 
-      if (height >= width && nextIdx + 1 < lyrics.length) {
-        const farLine = lyrics[nextIdx + 1];
+    case 'zoom': {
+      const scale = 0.84 + 0.16 * easeOutBack(enterT);
+      ctx.translate(width / 2, centerY);
+      ctx.scale(scale, scale);
+      ctx.globalAlpha = Math.max(0.1, Math.min(1, enterT * 1.4));
+      ctx.fillStyle = baseColor;
+      wrapped.forEach((txt, i) => {
+        ctx.fillText(txt, 0, (startY + i * lineGap) - centerY);
+      });
+      break;
+    }
+
+    case 'focus': {
+      const scale = 1.12 - 0.12 * eased;
+      const offsetY = (1 - eased) * activeSize * 0.25;
+      ctx.translate(width / 2, centerY + offsetY);
+      ctx.scale(scale, scale);
+      ctx.globalAlpha = Math.max(0.08, eased);
+      ctx.fillStyle = baseColor;
+      wrapped.forEach((txt, i) => {
+        ctx.fillText(txt, 0, (startY + i * lineGap) - centerY);
+      });
+      break;
+    }
+
+    case 'typewriter': {
+      const revealRatio = Math.min(1, timing.progress / 0.72);
+      const totalChars = wrapped.reduce((acc, l) => acc + l.length, 0);
+      let remainingChars = Math.max(1, Math.round(totalChars * revealRatio));
+      ctx.fillStyle = baseColor;
+      ctx.globalAlpha = 1;
+
+      wrapped.forEach((txt, i) => {
+        if (remainingChars <= 0) return;
+        const slice = txt.slice(0, remainingChars);
+        remainingChars -= txt.length;
+        ctx.fillText(slice, width / 2, startY + i * lineGap);
+      });
+      break;
+    }
+
+    case 'karaokeFill': {
+      const fillRatio = Math.min(1, timing.progress / 0.88);
+      const totalWidth = wrapped.reduce((acc, l) => acc + ctx.measureText(l).width, 0);
+      let remainingWidth = totalWidth * fillRatio;
+
+      wrapped.forEach((txt, i) => {
+        const y = startY + i * lineGap;
+        const lineW = ctx.measureText(txt).width;
+        const lineLeft = (width - lineW) / 2;
+
+        // Fondo tenue
         ctx.save();
-        ctx.font = `600 ${Math.round(secondarySize * 0.9)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-        ctx.globalAlpha = 0.18;
+        ctx.globalAlpha = 0.28;
         ctx.fillStyle = '#FFFFFF';
-        const farText = wrapText(ctx, farLine.text, maxTextWidth)[0];
-        ctx.fillText(farText, width / 2, nextTopY + nextWrapped.length * nextGap + nextGap * 0.55);
+        ctx.fillText(txt, width / 2, y);
         ctx.restore();
-      }
+
+        // Barrido nítido blanco (o cian si es instrumental)
+        if (remainingWidth > 0) {
+          const clipW = Math.min(lineW, remainingWidth);
+          remainingWidth -= lineW;
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(lineLeft, y - activeSize, clipW + 2, activeSize * 2);
+          ctx.clip();
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = baseColor;
+          ctx.fillText(txt, width / 2, y);
+          ctx.restore();
+        }
+      });
+      break;
+    }
+
+    case 'none':
+    default: {
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = baseColor;
+      wrapped.forEach((txt, i) => ctx.fillText(txt, width / 2, startY + i * lineGap));
+      break;
     }
   }
 
-  // Barra de progreso inferior relativa al recorte
-  const clipDuration = Math.max(0.01, endTime - startTime);
-  const clipElapsed = Math.max(0, Math.min(clipDuration, currentTime - startTime));
-  const progress = clipElapsed / clipDuration;
-
-  const barY = Math.round(height * (isPortrait ? 0.89 : 0.87));
-  const barW = width - padX * 2;
-  const barH = Math.max(6, Math.round(minSide * 0.01));
-
-  drawRoundRect(ctx, padX, barY, barW, barH, barH / 2);
-  ctx.fillStyle = '#222222';
-  ctx.fill();
-
-  const fillW = Math.max(barH, barW * progress);
-  drawRoundRect(ctx, padX, barY, fillW, barH, barH / 2);
-  ctx.fillStyle = '#00E5FF';
-  ctx.fill();
-
-  // Tiempos del clip
-  const timeSize = Math.round(minSide * 0.025);
-  ctx.font = `600 ${timeSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.fillStyle = '#9A9A9A';
-  ctx.textAlign = 'left';
-  ctx.fillText(formatTime(clipElapsed, false), padX, barY + barH + timeSize * 1.15);
-
-  ctx.textAlign = 'right';
-  ctx.fillText(formatTime(clipDuration, false), padX + barW, barY + barH + timeSize * 1.15);
-
-  ctx.textAlign = 'center';
-  ctx.font = `600 ${Math.round(minSide * 0.022)}px Inter, sans-serif`;
-  ctx.fillStyle = '#4A4A4A';
-  ctx.fillText('Karaoke Studio PWA', width / 2, barY + barH + timeSize * 1.15);
+  ctx.restore();
 }
 
 /**
- * Busca la mejor configuración H.264 soportada por VideoEncoder.
+ * Renderiza un fotograma HD minimalista: fondo negro puro AMOLED + letra limpia.
+ * Sin sombreado central, sin título, sin badge, sin barra de progreso ni marca de agua.
+ */
+export function renderKaraokeFrame(ctx, width, height, song, currentTime, startTime, endTime, _isKaraokeAudio, styleOptions = {}) {
+  const isPortrait = height > width;
+  const minSide = Math.min(width, height);
+  const padX = Math.round(width * 0.085);
+  const maxTextWidth = width - padX * 2;
+
+  const fontPreset = FONT_PRESETS[styleOptions.fontId] || FONT_PRESETS.modern;
+  const animationId = styleOptions.animationId || 'slideUp';
+
+  // Fondo negro puro AMOLED (cero gradientes, cero sombreados)
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, width, height);
+
+  const lyrics = Array.isArray(song?.lyrics) ? song.lyrics : [];
+  const centerY = height * 0.5;
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  if (lyrics.length === 0) {
+    ctx.font = `${fontPreset.weightActive} ${Math.round(minSide * 0.055)}px ${fontPreset.family}`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('♪', width / 2, centerY);
+    return;
+  }
+
+  const activeIdx = findActiveLineIndex(lyrics, currentTime);
+  const displayIdx = activeIdx >= 0 ? activeIdx : 0;
+  const isBeforeStart = activeIdx === -1;
+  const activeLine = lyrics[displayIdx];
+  const timing = getActiveLineTiming(lyrics, activeIdx, currentTime, endTime);
+
+  const fontScaleAdjust = fontPreset.id === 'mono' ? 0.84 : fontPreset.id === 'oswald' ? 1.08 : 1.0;
+  const activeSize = Math.round(minSide * (isPortrait ? 0.072 : 0.068) * fontScaleAdjust);
+  const secondarySize = Math.round(activeSize * 0.64);
+  const lineGap = Math.round(activeSize * 1.24);
+
+  // Configurar fuente activa y calcular envoltura
+  ctx.font = `${fontPreset.weightActive} ${activeSize}px ${fontPreset.family}`;
+  const activeWrapped = wrapText(ctx, activeLine.text, maxTextWidth).slice(0, 3);
+  const activeBlockHeight = activeWrapped.length * lineGap;
+
+  // Dibujar línea activa con la animación elegida (sin shadowBlur / halo)
+  drawAnimatedActiveLines(
+    ctx,
+    width,
+    centerY,
+    activeWrapped,
+    lineGap,
+    activeSize,
+    animationId,
+    timing,
+    isBeforeStart,
+    activeLine.isInstrumental
+  );
+
+  // Línea anterior (arriba, opacidad sutil)
+  if (activeIdx > 0) {
+    const prevLine = lyrics[activeIdx - 1];
+    ctx.save();
+    ctx.font = `${fontPreset.weightSecondary} ${secondarySize}px ${fontPreset.family}`;
+    ctx.globalAlpha = 0.22;
+    ctx.fillStyle = prevLine.isInstrumental ? '#00E5FF' : '#FFFFFF';
+    const prevWrapped = wrapText(ctx, prevLine.text, maxTextWidth).slice(-2);
+    const prevGap = Math.round(secondarySize * 1.28);
+    const prevBottomY = centerY - activeBlockHeight / 2 - prevGap * 1.05;
+    prevWrapped.reverse().forEach((txt, i) => {
+      ctx.fillText(txt, width / 2, prevBottomY - i * prevGap);
+    });
+    ctx.restore();
+  }
+
+  // Próxima línea (abajo, 42% opacidad)
+  const nextIdx = displayIdx + 1;
+  if (nextIdx < lyrics.length) {
+    const nextLine = lyrics[nextIdx];
+    ctx.save();
+    ctx.font = `${fontPreset.weightSecondary} ${secondarySize}px ${fontPreset.family}`;
+    ctx.globalAlpha = isBeforeStart ? 0.22 : 0.42;
+    ctx.fillStyle = nextLine.isInstrumental ? '#00E5FF' : '#FFFFFF';
+    const nextWrapped = wrapText(ctx, nextLine.text, maxTextWidth).slice(0, 2);
+    const nextGap = Math.round(secondarySize * 1.28);
+    const nextTopY = centerY + activeBlockHeight / 2 + nextGap * 1.05;
+    nextWrapped.forEach((txt, i) => {
+      ctx.fillText(txt, width / 2, nextTopY + i * nextGap);
+    });
+    ctx.restore();
+
+    // Segunda línea siguiente (+2) en formato vertical/cuadrado
+    if (height >= width && nextIdx + 1 < lyrics.length) {
+      const farLine = lyrics[nextIdx + 1];
+      ctx.save();
+      ctx.font = `${fontPreset.weightSecondary} ${Math.round(secondarySize * 0.88)}px ${fontPreset.family}`;
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = '#FFFFFF';
+      const farText = wrapText(ctx, farLine.text, maxTextWidth)[0];
+      ctx.fillText(farText, width / 2, nextTopY + nextWrapped.length * nextGap + nextGap * 0.65);
+      ctx.restore();
+    }
+  }
+}
+
+/**
+ * Busca la mejor configuración H.264 soportada por VideoEncoder para 1080p HD.
  */
 async function findVideoEncoderConfig(width, height, fps) {
   const codecs = [
+    'avc1.64002a', // High L4.2 (1080p)
+    'avc1.4d002a', // Main L4.2 (1080p)
+    'avc1.42002a', // Baseline L4.2 (1080p)
     'avc1.4d0028', // Main L4.0
     'avc1.420028', // Baseline L4.0
-    'avc1.42001f', // Baseline L3.1
-    'avc1.640028'  // High L4.0
+    'avc1.42001f'  // Baseline L3.1
   ];
   const hwModes = ['prefer-hardware', 'no-preference'];
 
@@ -304,7 +441,7 @@ async function findVideoEncoderConfig(width, height, fps) {
         codec,
         width,
         height,
-        bitrate: 2_500_000,
+        bitrate: 5_000_000, // 5 Mbps nítido para letra HD 1080p sobre negro puro
         framerate: fps,
         hardwareAcceleration,
         avc: { format: 'avc' }
@@ -346,9 +483,6 @@ async function findAudioEncoderConfig(sampleRate, numberOfChannels) {
   return null;
 }
 
-/**
- * Remuestrea un AudioBuffer estéreo si el codificador exige otra frecuencia (ej. 48000 Hz).
- */
 async function resampleAudioBuffer(buffer, targetSampleRate) {
   if (buffer.sampleRate === targetSampleRate) return buffer;
   const duration = buffer.duration;
@@ -362,7 +496,7 @@ async function resampleAudioBuffer(buffer, targetSampleRate) {
 }
 
 /**
- * Controlador de exportación de video ultrarrápido con fallback automático.
+ * Controlador de exportación HD ultrarrápido con fallback automático.
  */
 export class VideoExporter {
   constructor() {
@@ -373,26 +507,27 @@ export class VideoExporter {
   }
 
   /**
-   * Dibuja un fotograma de vista previa en el canvas según el recorte seleccionado.
+   * Dibuja un fotograma de vista previa HD en el canvas según el recorte, fuente y animación.
    */
-  previewFrame(canvas, song, time, startTime, endTime, aspectRatio, isKaraokeAudio) {
+  previewFrame(canvas, song, time, startTime, endTime, aspectRatio, isKaraokeAudio, styleOptions = {}) {
     const preset = ASPECT_PRESETS[aspectRatio] || ASPECT_PRESETS['9:16'];
     if (canvas.width !== preset.width || canvas.height !== preset.height) {
       canvas.width = preset.width;
       canvas.height = preset.height;
     }
-    const ctx = canvas.getContext('2d');
-    renderKaraokeFrame(ctx, canvas.width, canvas.height, song, time, startTime, endTime, isKaraokeAudio);
+    const ctx = canvas.getContext('2d', { alpha: false });
+    renderKaraokeFrame(ctx, canvas.width, canvas.height, song, time, startTime, endTime, isKaraokeAudio, styleOptions);
   }
 
   /**
-   * Exporta el segmento recortado [startTime, endTime].
-   * Usa WebCodecs + mp4-muxer (ultrarrápido, sin esperar en tiempo real) cuando está disponible.
+   * Exporta el segmento recortado [startTime, endTime] en HD.
    */
   async exportClip(options) {
     if (this.isExporting) {
       throw new Error('Ya hay una exportación en curso.');
     }
+
+    await ensureFontLoaded(options.fontId);
 
     if (hasWebCodecsSupport() && options.song?.audioBlob) {
       try {
@@ -406,9 +541,6 @@ export class VideoExporter {
     return await this._exportFallbackMediaRecorder(options);
   }
 
-  /**
-   * Ruta RÁPIDA: Renderizado offline de audio + codificación por lotes con WebCodecs.
-   */
   async _exportFastWebCodecs({
     canvas,
     engine,
@@ -417,12 +549,15 @@ export class VideoExporter {
     endTime,
     aspectRatio = '9:16',
     useKaraokeAudio = true,
+    fontId = 'modern',
+    animationId = 'slideUp',
     onProgress
   }) {
     const preset = ASPECT_PRESETS[aspectRatio] || ASPECT_PRESETS['9:16'];
     const width = preset.width;
     const height = preset.height;
     const fps = 24;
+    const styleOptions = { fontId, animationId };
 
     canvas.width = width;
     canvas.height = height;
@@ -430,7 +565,7 @@ export class VideoExporter {
 
     const videoConfig = await findVideoEncoderConfig(width, height, fps);
     if (!videoConfig) {
-      throw new Error('Sin soporte de VideoEncoder H.264 en este dispositivo.');
+      throw new Error('Sin soporte de VideoEncoder H.264 1080p en este dispositivo.');
     }
 
     this.isExporting = true;
@@ -447,7 +582,6 @@ export class VideoExporter {
       const startedAt = performance.now();
       report(3, 'Procesando audio offline...');
 
-      // 1. Procesar el audio del recorte en modo offline (muy rápido, sin reproducir)
       let audioBuffer = await engine.renderProcessedAudioBuffer(
         song.audioBlob,
         startTime,
@@ -472,15 +606,10 @@ export class VideoExporter {
       const totalFrames = Math.max(1, Math.ceil(clipDuration * fps));
       const frameDurationUs = Math.round(1_000_000 / fps);
 
-      // 2. Configurar muxer MP4 con faststart en memoria
       const target = new ArrayBufferTarget();
       const muxer = new Muxer({
         target,
-        video: {
-          codec: 'avc',
-          width,
-          height
-        },
+        video: { codec: 'avc', width, height },
         audio: {
           codec: audioConfigMatch.muxCodec,
           numberOfChannels: 2,
@@ -504,8 +633,7 @@ export class VideoExporter {
       });
       audioEncoder.configure(audioConfigMatch.encoderConfig);
 
-      // 3. Codificar todo el audio offline primero (suele tardar < 0.3s)
-      report(10, 'Codificando audio rápido...');
+      report(10, 'Codificando audio HD...');
       const sampleRate = audioBuffer.sampleRate;
       const totalSamples = audioBuffer.length;
       const chunkSamples = 4096;
@@ -538,13 +666,12 @@ export class VideoExporter {
       if (this.cancelled) return null;
       if (encoderError) throw encoderError;
 
-      // 4. Renderizar y codificar todos los fotogramas de video SIN esperar tiempo real
       const keyFrameInterval = fps * 2;
       for (let i = 0; i < totalFrames; i++) {
         if (this.cancelled || encoderError) break;
 
         const simTime = startTime + Math.min(clipDuration, i / fps);
-        renderKaraokeFrame(ctx, width, height, song, simTime, startTime, startTime + clipDuration, useKaraokeAudio);
+        renderKaraokeFrame(ctx, width, height, song, simTime, startTime, startTime + clipDuration, useKaraokeAudio, styleOptions);
 
         const frame = new VideoFrame(canvas, {
           timestamp: i * frameDurationUs,
@@ -554,14 +681,13 @@ export class VideoExporter {
         videoEncoder.encode(frame, { keyFrame: i % keyFrameInterval === 0 });
         frame.close();
 
-        // Mantener cola controlada y UI fluida
-        if (videoEncoder.encodeQueueSize > 10) {
-          while (videoEncoder.encodeQueueSize > 5 && !this.cancelled && !encoderError) {
+        if (videoEncoder.encodeQueueSize > 8) {
+          while (videoEncoder.encodeQueueSize > 4 && !this.cancelled && !encoderError) {
             await new Promise((r) => setTimeout(r, 4));
           }
         } else if (i % 6 === 0) {
           const pct = 12 + (i / totalFrames) * 82;
-          report(pct, `Generando rápido (${i + 1}/${totalFrames} cuadros)`);
+          report(pct, `Generando HD (${i + 1}/${totalFrames} cuadros)`);
           await new Promise((r) => setTimeout(r, 0));
         }
       }
@@ -569,7 +695,7 @@ export class VideoExporter {
       if (this.cancelled) return null;
       if (encoderError) throw encoderError;
 
-      report(96, 'Finalizando archivo MP4...');
+      report(96, 'Finalizando archivo MP4 HD...');
       await Promise.all([videoEncoder.flush(), audioEncoder.flush()]);
       muxer.finalize();
 
@@ -598,9 +724,6 @@ export class VideoExporter {
     }
   }
 
-  /**
-   * Fallback estándar con MediaRecorder (solo si el navegador no soporta WebCodecs).
-   */
   async _exportFallbackMediaRecorder({
     canvas,
     engine,
@@ -609,6 +732,8 @@ export class VideoExporter {
     endTime,
     aspectRatio = '9:16',
     useKaraokeAudio = true,
+    fontId = 'modern',
+    animationId = 'slideUp',
     onProgress
   }) {
     if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
@@ -616,9 +741,10 @@ export class VideoExporter {
     }
 
     const preset = ASPECT_PRESETS[aspectRatio] || ASPECT_PRESETS['9:16'];
+    const styleOptions = { fontId, animationId };
     canvas.width = preset.width;
     canvas.height = preset.height;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false });
 
     const format = pickSupportedVideoMimeType();
     this.isExporting = true;
@@ -638,7 +764,7 @@ export class VideoExporter {
       engine.setKaraokeEnabled(useKaraokeAudio);
 
       await seekAndWait(engine.audio, startTime);
-      renderKaraokeFrame(ctx, canvas.width, canvas.height, song, startTime, startTime, endTime, useKaraokeAudio);
+      renderKaraokeFrame(ctx, canvas.width, canvas.height, song, startTime, startTime, endTime, useKaraokeAudio, styleOptions);
 
       const canvasStream = canvas.captureStream(30);
       const audioStream = engine.getCaptureStream();
@@ -649,7 +775,7 @@ export class VideoExporter {
 
       const chunks = [];
       const recorderOptions = {
-        videoBitsPerSecond: 2_500_000,
+        videoBitsPerSecond: 5_000_000,
         audioBitsPerSecond: 128_000
       };
       if (format.mimeType && !format.isFast) {
@@ -705,7 +831,7 @@ export class VideoExporter {
           return;
         }
         const current = engine.getCurrentTime();
-        renderKaraokeFrame(ctx, canvas.width, canvas.height, song, current, startTime, endTime, useKaraokeAudio);
+        renderKaraokeFrame(ctx, canvas.width, canvas.height, song, current, startTime, endTime, useKaraokeAudio, styleOptions);
 
         const elapsed = Math.max(0, Math.min(clipDuration, current - startTime));
         const pct = Math.max(0, Math.min(100, (elapsed / clipDuration) * 100));

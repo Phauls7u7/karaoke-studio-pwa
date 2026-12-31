@@ -1,4 +1,4 @@
-const CACHE_NAME = 'karaoke-studio-v5';
+const CACHE_NAME = 'karaoke-studio-v6';
 const APP_SHELL = [
   './',
   './index.html',

@@ -1491,4 +1491,46 @@ button:active,
   padding-top: 4px;
 }
 
+.export-select-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+@media (max-width: 390px) {
+  .export-select-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.export-select-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.export-select-field label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.export-select {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-amoled);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.export-select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
 

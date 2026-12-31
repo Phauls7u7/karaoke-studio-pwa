@@ -25,7 +25,7 @@ import {
   createInstrumentalLine,
   isInstrumentalLine
 } from './syncManager.js';
-import { VideoExporter, pickSupportedVideoMimeType } from './videoExporter.js';
+import { VideoExporter, pickSupportedVideoMimeType, ensureFontLoaded } from './videoExporter.js';
 
 // Estado global de la aplicación
 const state = {
@@ -48,6 +48,8 @@ const state = {
   // Estado de recorte y exportación de video
   exportAspect: '9:16',
   exportAudioMode: 'karaoke',
+  exportFont: 'modern',
+  exportAnim: 'slideUp',
   trimStart: 0,
   trimEnd: 0,
   isPreviewingTrim: false,
@@ -143,6 +145,8 @@ const el = {
   exportConfigPanel: document.getElementById('exportConfigPanel'),
   aspectButtons: document.querySelectorAll('[data-aspect]'),
   exportAudioButtons: document.querySelectorAll('[data-export-audio]'),
+  exportFontSelect: document.getElementById('exportFontSelect'),
+  exportAnimSelect: document.getElementById('exportAnimSelect'),
   trimDurationBadge: document.getElementById('trimDurationBadge'),
   trimStartRange: document.getElementById('trimStartRange'),
   trimEndRange: document.getElementById('trimEndRange'),
@@ -429,6 +433,19 @@ function bindEvents() {
       el.exportAudioButtons.forEach((b) => b.classList.toggle('active', b === btn));
       refreshExportPreviewFrame(state.trimStart);
     });
+  });
+
+  el.exportFontSelect.addEventListener('change', async () => {
+    state.exportFont = el.exportFontSelect.value;
+    await ensureFontLoaded(state.exportFont);
+    refreshExportPreviewFrame(state.isPreviewingTrim ? engine.getCurrentTime() : state.trimStart);
+  });
+
+  el.exportAnimSelect.addEventListener('change', () => {
+    state.exportAnim = el.exportAnimSelect.value;
+    // Mostrar un instante dentro de la línea para que la animación sea visible en la vista previa
+    const baseTime = state.isPreviewingTrim ? engine.getCurrentTime() : state.trimStart;
+    refreshExportPreviewFrame(baseTime + 0.25);
   });
 
   el.trimStartRange.addEventListener('input', () => {
@@ -1315,7 +1332,8 @@ function refreshExportPreviewFrame(time) {
     state.trimStart,
     state.trimEnd,
     state.exportAspect,
-    useKaraoke
+    useKaraoke,
+    { fontId: state.exportFont, animationId: state.exportAnim }
   );
 }
 
@@ -1327,6 +1345,7 @@ async function handleTogglePreviewTrim() {
 
   try {
     await engine.unlockContext();
+    await ensureFontLoaded(state.exportFont);
     engine.setKaraokeEnabled(state.exportAudioMode === 'karaoke');
     engine.seek(state.trimStart);
     await engine.play();
@@ -1359,7 +1378,7 @@ async function handleStartVideoExport() {
 
   el.exportProgressFill.style.width = '0%';
   el.exportProgressPercent.textContent = '0%';
-  el.exportProgressLabel.textContent = 'Preparando grabación...';
+  el.exportProgressLabel.textContent = 'Preparando exportación HD...';
 
   try {
     const result = await exporter.exportClip({
@@ -1370,6 +1389,8 @@ async function handleStartVideoExport() {
       endTime: state.trimEnd,
       aspectRatio: state.exportAspect,
       useKaraokeAudio: state.exportAudioMode === 'karaoke',
+      fontId: state.exportFont,
+      animationId: state.exportAnim,
       onProgress: (pct, label) => {
         const rounded = Math.round(pct);
         el.exportProgressFill.style.width = `${rounded}%`;
