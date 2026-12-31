@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="Karaoke y Sincronización Manual de Letras offline-first con Web Audio API" />
+  <title>Karaoke Studio PWA</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Encabezado superior -->
+    <header class="top-bar" id="topBar">
+      <div class="top-bar-left">
+        <img src="./icon.svg" alt="" class="brand-icon" width="28" height="28" />
+        <div class="brand-text">
+          <h1 id="headerTitle">Biblioteca</h1>
+          <span id="headerSubtitle" class="header-subtitle">Karaoke Studio</span>
+        </div>
+      </div>
+      <div class="top-bar-right">
+        <button id="btnInstallPwa" class="icon-btn hidden" aria-label="Instalar aplicación" title="Instalar app">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+        </button>
+        <button id="btnOpenNewSong" class="primary-chip" aria-label="Nueva canción">
+          <span>+ Nueva</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Contenedor principal de vistas -->
+    <main class="main-content">
+      <!-- VISTA 1: BIBLIOTECA -->
+      <section id="viewLibrary" class="view active" aria-label="Biblioteca de canciones">
+        <div class="library-actions">
+          <label class="secondary-btn file-trigger" for="quickImportLrc">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="12" y1="18" x2="12" y2="12"/>
+              <line x1="9" y1="15" x2="15" y2="15"/>
+            </svg>
+            Importar .LRC a canción actual
+          </label>
+          <input id="quickImportLrc" type="file" accept=".lrc,text/plain" class="sr-only" />
+        </div>
+
+        <div id="songList" class="song-list" role="list"></div>
+
+        <div id="libraryEmpty" class="empty-state hidden">
+          <div class="empty-icon" aria-hidden="true">♪</div>
+          <h2>Tu biblioteca está vacía</h2>
+          <p>Carga un archivo de audio local (.mp3, .wav, .m4a, .ogg) y pega su letra para empezar.</p>
+          <button id="btnEmptyAdd" class="primary-btn">Agregar primera canción</button>
+        </div>
+      </section>
+
+      <!-- VISTA 2: ESTUDIO DE SINCRONIZACIÓN MANUAL -->
+      <section id="viewSync" class="view" aria-label="Estudio de sincronización manual">
+        <div id="syncEmptyState" class="empty-state hidden">
+          <div class="empty-icon" aria-hidden="true">⏱</div>
+          <h2>Ninguna canción seleccionada</h2>
+          <p>Elige una canción desde la Biblioteca para sincronizar su letra manualmente.</p>
+          <button class="primary-btn" data-go-tab="library">Ir a Biblioteca</button>
+        </div>
+
+        <div id="syncWorkspace" class="sync-workspace hidden">
+          <!-- Mini barra de reproducción para sincronizar -->
+          <div class="sync-player-card">
+            <div class="sync-progress-row">
+              <span id="syncCurrentTime" class="time-mono">00:00.00</span>
+              <input id="syncSeekBar" type="range" class="range-slider" min="0" max="100" step="0.05" value="0" aria-label="Progreso de canción" />
+              <span id="syncDuration" class="time-mono">00:00</span>
+            </div>
+
+            <div class="sync-transport-row">
+              <button id="syncBtnBack5" class="icon-btn compact-btn" aria-label="Retroceder 5 segundos" title="-5s">-5s</button>
+              <button id="syncBtnPlay" class="play-circle-btn sm" aria-label="Reproducir o pausar">
+                <svg class="icon-play" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                <svg class="icon-pause hidden" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+              </button>
+              <button id="syncBtnFwd5" class="icon-btn compact-btn" aria-label="Avanzar 5 segundos" title="+5s">+5s</button>
+
+              <div class="speed-group" role="group" aria-label="Velocidad de reproducción">
+                <button class="speed-btn" data-rate="0.75">0.75x</button>
+                <button class="speed-btn active" data-rate="1">1.0x</button>
+                <button class="speed-btn" data-rate="1.25">1.25x</button>
+              </div>
+            </div>
+
+            <div class="sync-meta-bar">
+              <span id="syncProgressBadge" class="badge">0 / 0 marcadas</span>
+              <button id="syncExportLrc" class="text-btn">Exportar .LRC</button>
+            </div>
+          </div>
+
+          <!-- Lista interactiva de líneas -->
+          <div id="syncLyricsList" class="sync-lyrics-list" role="list"></div>
+
+          <!-- Zona ergonómica inferior (alcance del pulgar) -->
+          <div class="sync-thumb-dock">
+            <div class="sync-secondary-controls">
+              <button id="btnUndoSync" class="secondary-btn dock-sub-btn" aria-label="Deshacer línea anterior y retroceder 3 segundos">
+                ↶ Deshacer (-3s)
+              </button>
+              <button id="btnInsertInstrumental" class="secondary-btn dock-sub-btn" aria-label="Insertar pausa instrumental">
+                + ♪ Instrumental
+              </button>
+            </div>
+            <button id="btnMarkLine" class="mark-line-btn" aria-label="Marcar línea actual">
+              <span class="mark-label">MARCAR LÍNEA ACTUAL</span>
+              <span id="markTargetPreview" class="mark-preview">Pulsa o presiona Espacio</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- VISTA 3: REPRODUCTOR KARAOKE -->
+      <section id="viewKaraoke" class="view" aria-label="Reproductor Karaoke">
+        <div id="karaokeEmptyState" class="empty-state hidden">
+          <div class="empty-icon" aria-hidden="true">🎤</div>
+          <h2>Sin canción activa</h2>
+          <p>Selecciona una canción de tu Biblioteca para cantar en modo karaoke.</p>
+          <button class="primary-btn" data-go-tab="library">Ir a Biblioteca</button>
+        </div>
+
+        <div id="karaokeStage" class="karaoke-stage hidden">
+          <!-- Botón de pantalla completa -->
+          <button id="btnFullscreen" class="floating-icon-btn top-right" aria-label="Modo pantalla completa" title="Pantalla completa">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+            </svg>
+          </button>
+
+          <!-- Contenedor de letras dinámicas -->
+          <div id="karaokeLyricsViewport" class="karaoke-lyrics-viewport" aria-live="off">
+            <div id="karaokeLyricsTrack" class="karaoke-lyrics-track"></div>
+          </div>
+
+          <!-- Controles flotantes discretos para modo pantalla completa -->
+          <div id="fullscreenFloatingControls" class="fullscreen-floating-controls hidden">
+            <button id="fsBtnKaraoke" class="pill-btn" aria-pressed="false">Karaoke: OFF</button>
+            <button id="fsBtnPlay" class="play-circle-btn sm" aria-label="Reproducir o pausar">
+              <svg class="icon-play" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              <svg class="icon-pause hidden" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+            </button>
+            <button id="fsBtnExit" class="pill-btn" aria-label="Salir de pantalla completa">Salir</button>
+          </div>
+
+          <!-- Panel de controles DSP y transporte -->
+          <div id="karaokeControlsPanel" class="karaoke-controls-panel">
+            <!-- Switch Original / Modo Karaoke + Slider de intensidad vocal -->
+            <div class="dsp-card">
+              <div class="mode-switch-row">
+                <button id="btnToggleKaraoke" class="mode-switch" role="switch" aria-checked="false">
+                  <span class="mode-option active" data-mode="original">Original</span>
+                  <span class="mode-option" data-mode="karaoke">Karaoke</span>
+                </button>
+                <span id="intensityValue" class="intensity-badge">100%</span>
+              </div>
+              <div class="slider-row">
+                <label for="vocalIntensitySlider" class="slider-label">Supresión Vocal / Mezcla</label>
+                <input id="vocalIntensitySlider" type="range" class="range-slider" min="0" max="100" step="1" value="100" />
+              </div>
+            </div>
+
+            <!-- Barra de progreso táctil -->
+            <div class="progress-row">
+              <span id="karaokeCurrentTime" class="time-mono">00:00</span>
+              <input id="karaokeSeekBar" type="range" class="range-slider" min="0" max="100" step="0.05" value="0" aria-label="Progreso de reproducción" />
+              <span id="karaokeDuration" class="time-mono">00:00</span>
+            </div>
+
+            <!-- Botones de reproducción y velocidad -->
+            <div class="transport-row">
+              <div class="speed-group" role="group" aria-label="Velocidad de reproducción">
+                <button class="speed-btn" data-rate="0.75">0.75x</button>
+                <button class="speed-btn active" data-rate="1">1.0x</button>
+                <button class="speed-btn" data-rate="1.25">1.25x</button>
+              </div>
+
+              <div class="main-transport-btns">
+                <button id="karaokeBtnBack5" class="icon-btn" aria-label="Retroceder 5 segundos">-5s</button>
+                <button id="karaokeBtnPlay" class="play-circle-btn" aria-label="Reproducir o pausar">
+                  <svg class="icon-play" viewBox="0 0 24 24" width="28" height="28" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                  <svg class="icon-pause hidden" viewBox="0 0 24 24" width="28" height="28" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                </button>
+                <button id="karaokeBtnFwd5" class="icon-btn" aria-label="Avanzar 5 segundos">+5s</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Navegación inferior fija (Mobile-First) -->
+    <nav id="bottomNav" class="bottom-nav" aria-label="Navegación principal">
+      <button class="nav-btn active" data-tab="library" aria-current="page">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 18V5l12-2v13"/>
+          <circle cx="6" cy="18" r="3"/>
+          <circle cx="18" cy="16" r="3"/>
+        </svg>
+        <span>Biblioteca</span>
+      </button>
+      <button class="nav-btn" data-tab="sync">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"/>
+          <polyline points="12 6 12 12 16 14"/>
+        </svg>
+        <span>Sincronizar</span>
+      </button>
+      <button class="nav-btn" data-tab="karaoke">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+          <line x1="12" y1="19" x2="12" y2="23"/>
+          <line x1="8" y1="23" x2="16" y2="23"/>
+        </svg>
+        <span>Karaoke</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Modal: Nueva / Editar Canción -->
+  <div id="songModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="modalTitle">Nueva Canción</h2>
+        <button id="btnCloseModal" class="icon-btn" aria-label="Cerrar">✕</button>
+      </div>
+
+      <form id="songForm" class="song-form">
+        <input type="hidden" id="editingSongId" />
+
+        <div class="form-group">
+          <label for="inputAudioFile">Archivo de audio local (.mp3, .wav, .m4a, .ogg)</label>
+          <input id="inputAudioFile" type="file" accept=".mp3,.wav,.m4a,.ogg,audio/*" class="file-input" />
+          <p id="audioFileHint" class="form-hint">Se guarda localmente en IndexedDB para uso offline.</p>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="inputTitle">Título</label>
+            <input id="inputTitle" type="text" placeholder="Ej. Bohemian Rhapsody" required maxlength="120" />
+          </div>
+          <div class="form-group">
+            <label for="inputArtist">Artista</label>
+            <input id="inputArtist" type="text" placeholder="Ej. Queen" maxlength="120" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <div class="label-with-action">
+            <label for="inputLyrics">Letra completa (una línea por verso)</label>
+            <label class="text-btn file-inline-trigger" for="inputLrcFile">Importar .LRC</label>
+            <input id="inputLrcFile" type="file" accept=".lrc,text/plain" class="sr-only" />
+          </div>
+          <textarea
+            id="inputLyrics"
+            rows="8"
+            placeholder="Pega la letra aquí...&#10;[Instrumental]&#10;Cada salto de línea será un verso."
+          ></textarea>
+          <p class="form-hint">Puedes incluir pausas opcionales como <code>[Instrumental]</code> o importar un archivo <code>.lrc</code> ya sincronizado.</p>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btnCancelModal" class="secondary-btn">Cancelar</button>
+          <button type="submit" id="btnSaveSong" class="primary-btn">Guardar Canción</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Notificaciones flotantes (Toast) -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

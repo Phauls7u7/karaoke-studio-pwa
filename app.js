@@ -1,0 +1,1048 @@
+/**
+ * app.js
+ * Controlador principal de Karaoke Studio PWA.
+ * Orquesta IndexedDB (db.js), Web Audio DSP (audioEngine.js) y sincronización/LRC (syncManager.js).
+ */
+
+import {
+  getAllSongs,
+  getSongById,
+  saveSong,
+  updateSongLyrics,
+  deleteSong,
+  generateId
+} from './db.js';
+import { AudioEngine } from './audioEngine.js';
+import {
+  parseLyricsText,
+  parseLRC,
+  exportLRC,
+  formatTime,
+  parseTimeInput,
+  roundTime,
+  findActiveLineIndex,
+  getSyncStats,
+  createInstrumentalLine
+} from './syncManager.js';
+
+// Estado global de la aplicación
+const state = {
+  songs: [],
+  currentSong: null,
+  activeTab: 'library', // 'library' | 'sync' | 'karaoke'
+  targetSyncIndex: 0,
+  lastActiveKaraokeIndex: -2,
+  isKaraokeMode: false,
+  vocalIntensity: 100,
+  playbackRate: 1.0,
+  isSeekingSync: false,
+  isSeekingKaraoke: false,
+  isFullscreen: false,
+  pendingImportedLyrics: null, // Usado si el usuario importa un .lrc dentro del modal
+  deferredInstallPrompt: null,
+  rafId: null,
+  toastTimer: null
+};
+
+const engine = new AudioEngine();
+
+// Referencias del DOM
+const el = {
+  appShell: document.getElementById('app'),
+  headerTitle: document.getElementById('headerTitle'),
+  headerSubtitle: document.getElementById('headerSubtitle'),
+  btnInstallPwa: document.getElementById('btnInstallPwa'),
+  btnOpenNewSong: document.getElementById('btnOpenNewSong'),
+  btnEmptyAdd: document.getElementById('btnEmptyAdd'),
+
+  views: {
+    library: document.getElementById('viewLibrary'),
+    sync: document.getElementById('viewSync'),
+    karaoke: document.getElementById('viewKaraoke')
+  },
+  navButtons: document.querySelectorAll('.nav-btn'),
+
+  // Biblioteca
+  quickImportLrc: document.getElementById('quickImportLrc'),
+  songList: document.getElementById('songList'),
+  libraryEmpty: document.getElementById('libraryEmpty'),
+
+  // Sync Studio
+  syncEmptyState: document.getElementById('syncEmptyState'),
+  syncWorkspace: document.getElementById('syncWorkspace'),
+  syncCurrentTime: document.getElementById('syncCurrentTime'),
+  syncDuration: document.getElementById('syncDuration'),
+  syncSeekBar: document.getElementById('syncSeekBar'),
+  syncBtnBack5: document.getElementById('syncBtnBack5'),
+  syncBtnPlay: document.getElementById('syncBtnPlay'),
+  syncBtnFwd5: document.getElementById('syncBtnFwd5'),
+  syncProgressBadge: document.getElementById('syncProgressBadge'),
+  syncExportLrc: document.getElementById('syncExportLrc'),
+  syncLyricsList: document.getElementById('syncLyricsList'),
+  btnUndoSync: document.getElementById('btnUndoSync'),
+  btnInsertInstrumental: document.getElementById('btnInsertInstrumental'),
+  btnMarkLine: document.getElementById('btnMarkLine'),
+  markTargetPreview: document.getElementById('markTargetPreview'),
+
+  // Karaoke
+  karaokeEmptyState: document.getElementById('karaokeEmptyState'),
+  karaokeStage: document.getElementById('karaokeStage'),
+  btnFullscreen: document.getElementById('btnFullscreen'),
+  karaokeLyricsViewport: document.getElementById('karaokeLyricsViewport'),
+  karaokeLyricsTrack: document.getElementById('karaokeLyricsTrack'),
+  fullscreenFloatingControls: document.getElementById('fullscreenFloatingControls'),
+  fsBtnKaraoke: document.getElementById('fsBtnKaraoke'),
+  fsBtnPlay: document.getElementById('fsBtnPlay'),
+  fsBtnExit: document.getElementById('fsBtnExit'),
+  btnToggleKaraoke: document.getElementById('btnToggleKaraoke'),
+  intensityValue: document.getElementById('intensityValue'),
+  vocalIntensitySlider: document.getElementById('vocalIntensitySlider'),
+  karaokeCurrentTime: document.getElementById('karaokeCurrentTime'),
+  karaokeDuration: document.getElementById('karaokeDuration'),
+  karaokeSeekBar: document.getElementById('karaokeSeekBar'),
+  karaokeBtnBack5: document.getElementById('karaokeBtnBack5'),
+  karaokeBtnPlay: document.getElementById('karaokeBtnPlay'),
+  karaokeBtnFwd5: document.getElementById('karaokeBtnFwd5'),
+
+  // Speed buttons (presentes en Sync y Karaoke)
+  speedButtons: document.querySelectorAll('.speed-btn'),
+
+  // Modal
+  songModal: document.getElementById('songModal'),
+  modalTitle: document.getElementById('modalTitle'),
+  btnCloseModal: document.getElementById('btnCloseModal'),
+  btnCancelModal: document.getElementById('btnCancelModal'),
+  songForm: document.getElementById('songForm'),
+  editingSongId: document.getElementById('editingSongId'),
+  inputAudioFile: document.getElementById('inputAudioFile'),
+  audioFileHint: document.getElementById('audioFileHint'),
+  inputTitle: document.getElementById('inputTitle'),
+  inputArtist: document.getElementById('inputArtist'),
+  inputLyrics: document.getElementById('inputLyrics'),
+  inputLrcFile: document.getElementById('inputLrcFile'),
+  btnSaveSong: document.getElementById('btnSaveSong'),
+
+  toast: document.getElementById('toast')
+};
+
+/* =====================================================================
+ * Inicialización
+ * ===================================================================== */
+async function init() {
+  bindEvents();
+  bindAudioCallbacks();
+  registerServiceWorker();
+  await refreshLibrary();
+  startRenderLoop();
+}
+
+function registerServiceWorker() {
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+    navigator.serviceWorker.register('./sw.js').catch((err) => {
+      console.warn('Service Worker no registrado:', err);
+    });
+  }
+}
+
+function bindAudioCallbacks() {
+  engine.onPlayStateChange = (isPlaying) => {
+    updatePlayButtonsUI(isPlaying);
+  };
+
+  engine.onLoadedMetadata = (duration) => {
+    el.syncDuration.textContent = formatTime(duration, false);
+    el.karaokeDuration.textContent = formatTime(duration, false);
+    el.syncSeekBar.max = duration || 100;
+    el.karaokeSeekBar.max = duration || 100;
+
+    if (state.currentSong && duration > 0 && (!state.currentSong.duration || Math.abs(state.currentSong.duration - duration) > 1)) {
+      state.currentSong.duration = duration;
+      saveSong(state.currentSong).catch(() => {});
+    }
+  };
+
+  engine.onEnded = () => {
+    updatePlayButtonsUI(false);
+  };
+
+  engine.onError = () => {
+    showToast('Error al reproducir este archivo de audio.');
+  };
+}
+
+function bindEvents() {
+  // Navegación inferior
+  el.navButtons.forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  // Botones auxiliares para ir a biblioteca desde estados vacíos
+  document.querySelectorAll('[data-go-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.goTab));
+  });
+
+  // PWA install prompt
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    state.deferredInstallPrompt = event;
+    el.btnInstallPwa.classList.remove('hidden');
+  });
+
+  el.btnInstallPwa.addEventListener('click', async () => {
+    if (!state.deferredInstallPrompt) return;
+    state.deferredInstallPrompt.prompt();
+    await state.deferredInstallPrompt.userChoice;
+    state.deferredInstallPrompt = null;
+    el.btnInstallPwa.classList.add('hidden');
+  });
+
+  // Liberación de ObjectURL al cerrar pestaña
+  window.addEventListener('beforeunload', () => {
+    if (state.rafId) cancelAnimationFrame(state.rafId);
+    engine.releaseCurrentUrl();
+  });
+
+  // Modal Nueva / Editar Canción
+  el.btnOpenNewSong.addEventListener('click', () => openSongModal(null));
+  el.btnEmptyAdd.addEventListener('click', () => openSongModal(null));
+  el.btnCloseModal.addEventListener('click', closeSongModal);
+  el.btnCancelModal.addEventListener('click', closeSongModal);
+  el.songModal.addEventListener('click', (e) => {
+    if (e.target === el.songModal) closeSongModal();
+  });
+  el.songForm.addEventListener('submit', handleSaveSong);
+
+  // Autocompletar título/artista desde el nombre del archivo de audio
+  el.inputAudioFile.addEventListener('change', () => {
+    const file = el.inputAudioFile.files?.[0];
+    if (!file) return;
+    el.audioFileHint.textContent = `Seleccionado: ${file.name} (${(file.size / (1024 * 1024)).toFixed(1)} MB)`;
+    if (!el.inputTitle.value.trim()) {
+      const baseName = file.name.replace(/\.[^/.]+$/, '').replace(/[_]+/g, ' ').trim();
+      const parts = baseName.split(/\s+-\s+/);
+      if (parts.length >= 2) {
+        el.inputArtist.value = el.inputArtist.value.trim() || parts[0].trim();
+        el.inputTitle.value = parts.slice(1).join(' - ').trim();
+      } else {
+        el.inputTitle.value = baseName;
+      }
+    }
+  });
+
+  // Importar .lrc dentro del modal
+  el.inputLrcFile.addEventListener('change', async () => {
+    const file = el.inputLrcFile.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const parsed = parseLRC(text);
+    if (parsed.lyrics.length === 0) {
+      showToast('El archivo .lrc no contiene letras válidas.');
+      el.inputLrcFile.value = '';
+      return;
+    }
+    state.pendingImportedLyrics = parsed.lyrics;
+    if (parsed.title && !el.inputTitle.value.trim()) el.inputTitle.value = parsed.title;
+    if (parsed.artist && !el.inputArtist.value.trim()) el.inputArtist.value = parsed.artist;
+    el.inputLyrics.value = parsed.lyrics.map((l) => l.text).join('\n');
+    showToast(`Importadas ${parsed.lyrics.length} líneas con timestamps.`);
+    el.inputLrcFile.value = '';
+  });
+
+  // Importar .lrc rápido a la canción actual desde Biblioteca
+  el.quickImportLrc.addEventListener('change', async () => {
+    const file = el.quickImportLrc.files?.[0];
+    el.quickImportLrc.value = '';
+    if (!file) return;
+    if (!state.currentSong) {
+      showToast('Primero selecciona o carga una canción.');
+      return;
+    }
+    const text = await file.text();
+    const parsed = parseLRC(text);
+    if (parsed.lyrics.length === 0) {
+      showToast('No se encontraron líneas válidas en el archivo .lrc.');
+      return;
+    }
+    state.currentSong.lyrics = parsed.lyrics;
+    await updateSongLyrics(state.currentSong.id, parsed.lyrics);
+    await refreshLibrary();
+    renderSyncStudio();
+    renderKaraokeLyrics();
+    showToast(`Sincronización .LRC aplicada a "${state.currentSong.title}".`);
+  });
+
+  // Controles de reproducción (Sync Studio)
+  el.syncBtnPlay.addEventListener('click', handleTogglePlay);
+  el.syncBtnBack5.addEventListener('click', () => engine.skip(-5));
+  el.syncBtnFwd5.addEventListener('click', () => engine.skip(5));
+  el.syncExportLrc.addEventListener('click', () => {
+    if (state.currentSong) downloadLRC(state.currentSong);
+  });
+
+  el.syncSeekBar.addEventListener('pointerdown', () => { state.isSeekingSync = true; });
+  el.syncSeekBar.addEventListener('pointerup', () => { state.isSeekingSync = false; });
+  el.syncSeekBar.addEventListener('input', () => {
+    const val = parseFloat(el.syncSeekBar.value);
+    el.syncCurrentTime.textContent = formatTime(val, true);
+    engine.seek(val);
+  });
+
+  // Botones Tap-to-Sync
+  el.btnMarkLine.addEventListener('click', handleMarkCurrentLine);
+  el.btnUndoSync.addEventListener('click', handleUndoSyncLine);
+  el.btnInsertInstrumental.addEventListener('click', handleInsertInstrumental);
+
+  // Atajo de teclado: Barra espaciadora en la vista Sincronizar
+  document.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space') return;
+    const tag = (e.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (!el.songModal.classList.contains('hidden')) return;
+
+    if (state.activeTab === 'sync' && state.currentSong) {
+      e.preventDefault();
+      handleMarkCurrentLine();
+    } else if (state.activeTab === 'karaoke' && state.currentSong) {
+      e.preventDefault();
+      handleTogglePlay();
+    }
+  });
+
+  // Controles de Karaoke
+  el.karaokeBtnPlay.addEventListener('click', handleTogglePlay);
+  el.fsBtnPlay.addEventListener('click', handleTogglePlay);
+  el.karaokeBtnBack5.addEventListener('click', () => engine.skip(-5));
+  el.karaokeBtnFwd5.addEventListener('click', () => engine.skip(5));
+
+  el.karaokeSeekBar.addEventListener('pointerdown', () => { state.isSeekingKaraoke = true; });
+  el.karaokeSeekBar.addEventListener('pointerup', () => { state.isSeekingKaraoke = false; });
+  el.karaokeSeekBar.addEventListener('input', () => {
+    const val = parseFloat(el.karaokeSeekBar.value);
+    el.karaokeCurrentTime.textContent = formatTime(val, false);
+    engine.seek(val);
+    state.lastActiveKaraokeIndex = -2;
+  });
+
+  // Switch Original / Karaoke
+  el.btnToggleKaraoke.addEventListener('click', () => setKaraokeMode(!state.isKaraokeMode));
+  el.fsBtnKaraoke.addEventListener('click', () => setKaraokeMode(!state.isKaraokeMode));
+
+  // Slider de intensidad vocal (0% a 100%)
+  el.vocalIntensitySlider.addEventListener('input', () => {
+    const val = parseInt(el.vocalIntensitySlider.value, 10);
+    state.vocalIntensity = val;
+    el.intensityValue.textContent = `${val}%`;
+    engine.setVocalIntensity(val);
+    // Si el usuario mueve el slider hacia arriba mientras está en Original, activar Karaoke automáticamente
+    if (!state.isKaraokeMode && val > 0) {
+      setKaraokeMode(true);
+    }
+  });
+
+  // Selector de velocidad (0.75x, 1.0x, 1.25x)
+  el.speedButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rate = parseFloat(btn.dataset.rate);
+      state.playbackRate = rate;
+      engine.setPlaybackRate(rate);
+      el.speedButtons.forEach((b) => {
+        b.classList.toggle('active', parseFloat(b.dataset.rate) === rate);
+      });
+    });
+  });
+
+  // Pantalla completa
+  el.btnFullscreen.addEventListener('click', () => toggleFullscreen(true));
+  el.fsBtnExit.addEventListener('click', () => toggleFullscreen(false));
+
+  document.addEventListener('fullscreenchange', () => {
+    const isNativeFs = Boolean(document.fullscreenElement);
+    if (!isNativeFs && state.isFullscreen) {
+      setFullscreenVisualState(false);
+    }
+  });
+}
+
+/* =====================================================================
+ * Navegación y Estado Visual
+ * ===================================================================== */
+function switchTab(tab) {
+  if (!el.views[tab]) return;
+  state.activeTab = tab;
+
+  Object.entries(el.views).forEach(([key, section]) => {
+    section.classList.toggle('active', key === tab);
+  });
+
+  el.navButtons.forEach((btn) => {
+    const active = btn.dataset.tab === tab;
+    btn.classList.toggle('active', active);
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+
+  updateHeader();
+
+  if (tab === 'sync') {
+    renderSyncStudio();
+  } else if (tab === 'karaoke') {
+    state.lastActiveKaraokeIndex = -2;
+    renderKaraokeLyrics();
+  }
+}
+
+function updateHeader() {
+  const titles = {
+    library: 'Biblioteca',
+    sync: 'Estudio de Sincronización',
+    karaoke: 'Reproductor Karaoke'
+  };
+  el.headerTitle.textContent = titles[state.activeTab] || 'Karaoke Studio';
+
+  if (state.currentSong && state.activeTab !== 'library') {
+    el.headerSubtitle.textContent = `${state.currentSong.title} — ${state.currentSong.artist}`;
+  } else {
+    el.headerSubtitle.textContent = `${state.songs.length} ${state.songs.length === 1 ? 'canción' : 'canciones'} offline`;
+  }
+}
+
+function setKaraokeMode(enabled) {
+  state.isKaraokeMode = Boolean(enabled);
+  // Asegurar que el AudioContext esté inicializado al interactuar
+  engine.unlockContext().catch(() => {});
+  engine.setKaraokeEnabled(state.isKaraokeMode);
+
+  el.btnToggleKaraoke.setAttribute('aria-checked', String(state.isKaraokeMode));
+  el.btnToggleKaraoke.querySelector('[data-mode="original"]').classList.toggle('active', !state.isKaraokeMode);
+  el.btnToggleKaraoke.querySelector('[data-mode="karaoke"]').classList.toggle('active', state.isKaraokeMode);
+
+  el.fsBtnKaraoke.textContent = state.isKaraokeMode ? 'Karaoke: ON' : 'Karaoke: OFF';
+  el.fsBtnKaraoke.classList.toggle('active', state.isKaraokeMode);
+  el.fsBtnKaraoke.setAttribute('aria-pressed', String(state.isKaraokeMode));
+}
+
+function toggleFullscreen(enter) {
+  setFullscreenVisualState(enter);
+
+  if (enter) {
+    if (el.appShell.requestFullscreen && !document.fullscreenElement) {
+      el.appShell.requestFullscreen().catch(() => {});
+    }
+  } else if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  }
+}
+
+function setFullscreenVisualState(active) {
+  state.isFullscreen = active;
+  el.appShell.classList.toggle('fullscreen-karaoke', active);
+  el.fullscreenFloatingControls.classList.toggle('hidden', !active);
+  state.lastActiveKaraokeIndex = -2;
+}
+
+async function handleTogglePlay() {
+  if (!state.currentSong) {
+    showToast('Selecciona una canción primero.');
+    return;
+  }
+  try {
+    await engine.togglePlay();
+  } catch (err) {
+    showToast('Toca de nuevo para habilitar el audio.');
+    console.error(err);
+  }
+}
+
+function updatePlayButtonsUI(isPlaying) {
+  [el.syncBtnPlay, el.karaokeBtnPlay, el.fsBtnPlay].forEach((btn) => {
+    if (!btn) return;
+    btn.querySelector('.icon-play')?.classList.toggle('hidden', isPlaying);
+    btn.querySelector('.icon-pause')?.classList.toggle('hidden', !isPlaying);
+  });
+}
+
+/* =====================================================================
+ * Biblioteca (IndexedDB CRUD)
+ * ===================================================================== */
+async function refreshLibrary() {
+  try {
+    state.songs = await getAllSongs();
+    renderLibrary();
+    updateHeader();
+  } catch (err) {
+    showToast('Error al leer la biblioteca local.');
+    console.error(err);
+  }
+}
+
+function renderLibrary() {
+  el.songList.innerHTML = '';
+
+  if (state.songs.length === 0) {
+    el.libraryEmpty.classList.remove('hidden');
+    return;
+  }
+  el.libraryEmpty.classList.add('hidden');
+
+  for (const song of state.songs) {
+    const stats = getSyncStats(song);
+    const isSelected = state.currentSong && state.currentSong.id === song.id;
+
+    const card = document.createElement('article');
+    card.className = `song-card${isSelected ? ' selected' : ''}`;
+    card.setAttribute('role', 'listitem');
+
+    const header = document.createElement('div');
+    header.className = 'song-card-header';
+
+    const info = document.createElement('div');
+    info.className = 'song-card-info';
+    const titleEl = document.createElement('h3');
+    titleEl.className = 'song-card-title';
+    titleEl.textContent = song.title;
+    const artistEl = document.createElement('p');
+    artistEl.className = 'song-card-artist';
+    artistEl.textContent = `${song.artist}${song.duration ? ' • ' + formatTime(song.duration, false) : ''}`;
+    info.append(titleEl, artistEl);
+
+    const badge = document.createElement('span');
+    badge.className = `badge${stats.isSynced ? ' synced' : ''}`;
+    badge.textContent = stats.isSynced
+      ? `Sincronizada ${stats.percent}%`
+      : stats.total > 0 ? 'Sin sincronizar' : 'Sin letra';
+
+    header.append(info, badge);
+
+    const actions = document.createElement('div');
+    actions.className = 'song-card-actions';
+
+    const btnPlay = document.createElement('button');
+    btnPlay.className = 'card-action-btn primary';
+    btnPlay.textContent = 'Karaoke';
+    btnPlay.addEventListener('click', async () => {
+      await loadSong(song.id);
+      switchTab('karaoke');
+    });
+
+    const btnSync = document.createElement('button');
+    btnSync.className = 'card-action-btn';
+    btnSync.textContent = 'Sincronizar';
+    btnSync.addEventListener('click', async () => {
+      await loadSong(song.id);
+      switchTab('sync');
+    });
+
+    const btnExport = document.createElement('button');
+    btnExport.className = 'card-action-btn icon-only';
+    btnExport.title = 'Exportar .LRC';
+    btnExport.setAttribute('aria-label', 'Exportar archivo LRC');
+    btnExport.textContent = '↓';
+    btnExport.addEventListener('click', () => downloadLRC(song));
+
+    const btnEdit = document.createElement('button');
+    btnEdit.className = 'card-action-btn icon-only';
+    btnEdit.title = 'Editar';
+    btnEdit.setAttribute('aria-label', 'Editar canción');
+    btnEdit.textContent = '✎';
+    btnEdit.addEventListener('click', () => openSongModal(song));
+
+    const btnDelete = document.createElement('button');
+    btnDelete.className = 'card-action-btn icon-only danger';
+    btnDelete.title = 'Eliminar';
+    btnDelete.setAttribute('aria-label', 'Eliminar canción');
+    btnDelete.textContent = '🗑';
+    btnDelete.addEventListener('click', () => handleDeleteSong(song));
+
+    actions.append(btnPlay, btnSync, btnExport, btnEdit, btnDelete);
+    card.append(header, actions);
+    el.songList.appendChild(card);
+  }
+}
+
+async function loadSong(songId) {
+  const song = await getSongById(songId);
+  if (!song) {
+    showToast('No se encontró la canción.');
+    return;
+  }
+
+  state.currentSong = song;
+  state.lastActiveKaraokeIndex = -2;
+
+  // Ubicar el cursor de sincronización en la primera línea sin tiempo
+  const firstUnsynced = song.lyrics.findIndex((l) => l.time === null || !Number.isFinite(l.time));
+  state.targetSyncIndex = firstUnsynced >= 0 ? firstUnsynced : 0;
+
+  if (song.audioBlob) {
+    engine.loadBlob(song.audioBlob);
+    engine.setKaraokeEnabled(state.isKaraokeMode);
+    engine.setVocalIntensity(state.vocalIntensity);
+    engine.setPlaybackRate(state.playbackRate);
+  } else {
+    showToast('Esta canción no tiene archivo de audio adjunto.');
+  }
+
+  renderLibrary();
+  updateHeader();
+  renderSyncStudio();
+  renderKaraokeLyrics();
+}
+
+function openSongModal(song = null) {
+  state.pendingImportedLyrics = null;
+  el.songForm.reset();
+
+  if (song) {
+    el.modalTitle.textContent = 'Editar Canción';
+    el.editingSongId.value = song.id;
+    el.inputTitle.value = song.title || '';
+    el.inputArtist.value = song.artist || '';
+    el.inputLyrics.value = (song.lyrics || []).map((l) => l.text).join('\n');
+    el.audioFileHint.textContent = song.fileName
+      ? `Audio actual: ${song.fileName} (deja vacío para conservarlo).`
+      : 'Selecciona un nuevo archivo de audio si deseas reemplazarlo.';
+  } else {
+    el.modalTitle.textContent = 'Nueva Canción';
+    el.editingSongId.value = '';
+    el.audioFileHint.textContent = 'Formatos soportados: .mp3, .wav, .m4a, .ogg. Se guarda offline.';
+  }
+
+  el.songModal.classList.remove('hidden');
+}
+
+function closeSongModal() {
+  el.songModal.classList.add('hidden');
+  state.pendingImportedLyrics = null;
+}
+
+async function handleSaveSong(event) {
+  event.preventDefault();
+
+  const editingId = el.editingSongId.value.trim();
+  const title = el.inputTitle.value.trim();
+  const artist = el.inputArtist.value.trim() || 'Artista desconocido';
+  const audioFile = el.inputAudioFile.files?.[0] || null;
+  const rawLyrics = el.inputLyrics.value;
+
+  if (!title) {
+    showToast('Por favor escribe el título de la canción.');
+    return;
+  }
+
+  let existingSong = null;
+  if (editingId) {
+    existingSong = await getSongById(editingId);
+  }
+
+  if (!existingSong && !audioFile) {
+    showToast('Selecciona un archivo de audio local.');
+    return;
+  }
+
+  // Preservar timestamps si se edita una canción y las líneas coinciden en texto
+  let lyrics;
+  if (state.pendingImportedLyrics) {
+    lyrics = state.pendingImportedLyrics;
+  } else {
+    const parsedLines = parseLyricsText(rawLyrics);
+    if (existingSong && Array.isArray(existingSong.lyrics)) {
+      const oldByIndex = existingSong.lyrics;
+      lyrics = parsedLines.map((line, idx) => {
+        const old = oldByIndex[idx];
+        if (old && old.text === line.text && old.time !== null) {
+          return { ...line, time: old.time };
+        }
+        return line;
+      });
+    } else {
+      lyrics = parsedLines;
+    }
+  }
+
+  const record = {
+    ...(existingSong || {}),
+    id: existingSong?.id || generateId('song'),
+    title,
+    artist,
+    lyrics,
+    audioBlob: audioFile ? audioFile : existingSong.audioBlob,
+    fileName: audioFile ? audioFile.name : (existingSong?.fileName || ''),
+    mimeType: audioFile ? audioFile.type : (existingSong?.mimeType || '')
+  };
+
+  try {
+    el.btnSaveSong.disabled = true;
+    const saved = await saveSong(record);
+    closeSongModal();
+    await refreshLibrary();
+    await loadSong(saved.id);
+    showToast(existingSong ? 'Canción actualizada.' : 'Canción guardada para uso offline.');
+  } catch (err) {
+    showToast('No se pudo guardar en IndexedDB: ' + err.message);
+    console.error(err);
+  } finally {
+    el.btnSaveSong.disabled = false;
+  }
+}
+
+async function handleDeleteSong(song) {
+  const ok = window.confirm(`¿Eliminar "${song.title}" de tu biblioteca offline?`);
+  if (!ok) return;
+
+  await deleteSong(song.id);
+  if (state.currentSong && state.currentSong.id === song.id) {
+    engine.pause();
+    engine.releaseCurrentUrl();
+    state.currentSong = null;
+    state.lastActiveKaraokeIndex = -2;
+  }
+
+  await refreshLibrary();
+  renderSyncStudio();
+  renderKaraokeLyrics();
+  showToast('Canción eliminada.');
+}
+
+/* =====================================================================
+ * Estudio de Sincronización Manual (Tap-to-Sync)
+ * ===================================================================== */
+function renderSyncStudio() {
+  if (!state.currentSong) {
+    el.syncEmptyState.classList.remove('hidden');
+    el.syncWorkspace.classList.add('hidden');
+    return;
+  }
+
+  el.syncEmptyState.classList.add('hidden');
+  el.syncWorkspace.classList.remove('hidden');
+
+  const lyrics = state.currentSong.lyrics || [];
+  const stats = getSyncStats(state.currentSong);
+  el.syncProgressBadge.textContent = `${stats.synced} / ${stats.total} marcadas`;
+  el.syncProgressBadge.classList.toggle('synced', stats.isSynced);
+
+  if (state.targetSyncIndex >= lyrics.length) {
+    state.targetSyncIndex = Math.max(0, lyrics.length - 1);
+  }
+
+  const targetLine = lyrics[state.targetSyncIndex];
+  el.markTargetPreview.textContent = targetLine
+    ? `Línea ${state.targetSyncIndex + 1}: ${targetLine.text}`
+    : 'Todas las líneas sincronizadas';
+
+  el.syncLyricsList.innerHTML = '';
+
+  lyrics.forEach((line, index) => {
+    const isTarget = index === state.targetSyncIndex;
+    const isSynced = line.time !== null && Number.isFinite(line.time);
+
+    const item = document.createElement('div');
+    item.className = `sync-line-item${isTarget ? ' target' : ''}${isSynced ? ' synced' : ''}${line.isInstrumental ? ' instrumental' : ''}`;
+    item.dataset.index = String(index);
+
+    const top = document.createElement('div');
+    top.className = 'sync-line-top';
+
+    const textEl = document.createElement('div');
+    textEl.className = 'sync-line-text';
+    textEl.textContent = line.text;
+    textEl.addEventListener('click', () => {
+      state.targetSyncIndex = index;
+      if (isSynced) {
+        engine.seek(line.time);
+      }
+      renderSyncStudio();
+      scrollTargetSyncLineIntoView();
+    });
+
+    const numBadge = document.createElement('span');
+    numBadge.className = 'badge';
+    numBadge.textContent = `#${index + 1}`;
+
+    top.append(textEl, numBadge);
+
+    const controls = document.createElement('div');
+    controls.className = 'sync-line-controls';
+
+    const timeInput = document.createElement('input');
+    timeInput.type = 'text';
+    timeInput.className = 'timestamp-input';
+    timeInput.value = isSynced ? formatTime(line.time, true) : '--:--.--';
+    timeInput.setAttribute('aria-label', `Timestamp línea ${index + 1}`);
+    timeInput.addEventListener('focus', () => {
+      if (!isSynced) timeInput.value = formatTime(engine.getCurrentTime(), true);
+      timeInput.select();
+    });
+    timeInput.addEventListener('change', async () => {
+      const parsed = parseTimeInput(timeInput.value);
+      if (parsed === null) {
+        timeInput.value = isSynced ? formatTime(line.time, true) : '--:--.--';
+        showToast('Formato inválido. Usa mm:ss.xx o segundos.');
+        return;
+      }
+      line.time = parsed;
+      await persistCurrentLyrics();
+      renderSyncStudio();
+    });
+
+    const btnMinus = document.createElement('button');
+    btnMinus.className = 'nudge-btn';
+    btnMinus.textContent = '-0.1s';
+    btnMinus.addEventListener('click', async () => {
+      const base = line.time !== null ? line.time : engine.getCurrentTime();
+      line.time = roundTime(Math.max(0, base - 0.1));
+      await persistCurrentLyrics();
+      renderSyncStudio();
+    });
+
+    const btnPlus = document.createElement('button');
+    btnPlus.className = 'nudge-btn';
+    btnPlus.textContent = '+0.1s';
+    btnPlus.addEventListener('click', async () => {
+      const base = line.time !== null ? line.time : engine.getCurrentTime();
+      line.time = roundTime(base + 0.1);
+      await persistCurrentLyrics();
+      renderSyncStudio();
+    });
+
+    const btnClear = document.createElement('button');
+    btnClear.className = 'sync-clear-btn';
+    btnClear.title = 'Limpiar marca';
+    btnClear.textContent = '✕';
+    btnClear.addEventListener('click', async () => {
+      line.time = null;
+      await persistCurrentLyrics();
+      renderSyncStudio();
+    });
+
+    controls.append(timeInput, btnMinus, btnPlus, btnClear);
+    item.append(top, controls);
+    el.syncLyricsList.appendChild(item);
+  });
+
+  scrollTargetSyncLineIntoView();
+}
+
+function scrollTargetSyncLineIntoView() {
+  const targetEl = el.syncLyricsList.querySelector(`.sync-line-item[data-index="${state.targetSyncIndex}"]`);
+  if (targetEl) {
+    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+
+async function handleMarkCurrentLine() {
+  if (!state.currentSong) return;
+  const lyrics = state.currentSong.lyrics || [];
+  if (lyrics.length === 0) {
+    showToast('Esta canción no tiene líneas para sincronizar.');
+    return;
+  }
+
+  const now = roundTime(engine.getCurrentTime());
+  const idx = Math.min(state.targetSyncIndex, lyrics.length - 1);
+  lyrics[idx].time = now;
+
+  if (state.targetSyncIndex < lyrics.length - 1) {
+    state.targetSyncIndex += 1;
+  } else {
+    showToast('¡Has marcado la última línea!');
+  }
+
+  await persistCurrentLyrics();
+  renderSyncStudio();
+}
+
+async function handleUndoSyncLine() {
+  if (!state.currentSong) return;
+  const lyrics = state.currentSong.lyrics || [];
+  if (lyrics.length === 0) return;
+
+  const prevIdx = Math.max(0, state.targetSyncIndex - 1);
+  lyrics[prevIdx].time = null;
+  state.targetSyncIndex = prevIdx;
+
+  // Retroceder el audio 3 segundos para reintentar al instante
+  engine.skip(-3);
+
+  await persistCurrentLyrics();
+  renderSyncStudio();
+  showToast('Línea deshecha (-3s)');
+}
+
+async function handleInsertInstrumental() {
+  if (!state.currentSong) return;
+  const lyrics = state.currentSong.lyrics || [];
+  const now = roundTime(engine.getCurrentTime());
+  const instLine = createInstrumentalLine(now);
+
+  const insertAt = Math.min(state.targetSyncIndex, lyrics.length);
+  lyrics.splice(insertAt, 0, instLine);
+  state.targetSyncIndex = Math.min(insertAt + 1, lyrics.length - 1);
+
+  await persistCurrentLyrics();
+  renderSyncStudio();
+  showToast('Pausa instrumental insertada.');
+}
+
+async function persistCurrentLyrics() {
+  if (!state.currentSong) return;
+  await updateSongLyrics(state.currentSong.id, state.currentSong.lyrics);
+  const idx = state.songs.findIndex((s) => s.id === state.currentSong.id);
+  if (idx >= 0) {
+    state.songs[idx].lyrics = state.currentSong.lyrics;
+  }
+  state.lastActiveKaraokeIndex = -2;
+}
+
+/* =====================================================================
+ * Reproductor Karaoke (rAF en tiempo real)
+ * ===================================================================== */
+function renderKaraokeLyrics() {
+  if (!state.currentSong) {
+    el.karaokeEmptyState.classList.remove('hidden');
+    el.karaokeStage.classList.add('hidden');
+    return;
+  }
+
+  el.karaokeEmptyState.classList.add('hidden');
+  el.karaokeStage.classList.remove('hidden');
+  el.karaokeLyricsTrack.innerHTML = '';
+
+  const lyrics = state.currentSong.lyrics || [];
+  if (lyrics.length === 0) {
+    const emptyMsg = document.createElement('p');
+    emptyMsg.className = 'k-no-lyrics';
+    emptyMsg.textContent = 'Esta canción aún no tiene letra. Edítala desde la Biblioteca para añadirla.';
+    el.karaokeLyricsTrack.appendChild(emptyMsg);
+    return;
+  }
+
+  lyrics.forEach((line, index) => {
+    const lineEl = document.createElement('div');
+    lineEl.className = `k-line next-far${line.isInstrumental ? ' instrumental' : ''}`;
+    lineEl.dataset.index = String(index);
+    lineEl.textContent = line.text;
+
+    lineEl.addEventListener('click', () => {
+      if (line.time !== null && Number.isFinite(line.time)) {
+        engine.seek(line.time);
+        state.lastActiveKaraokeIndex = -2;
+        if (!engine.isPlaying()) {
+          engine.play().catch(() => {});
+        }
+      } else {
+        showToast('Esta línea aún no tiene marca de tiempo.');
+      }
+    });
+
+    el.karaokeLyricsTrack.appendChild(lineEl);
+  });
+
+  state.lastActiveKaraokeIndex = -2;
+}
+
+function updateKaraokeHighlight(currentTime) {
+  if (!state.currentSong || state.activeTab !== 'karaoke') return;
+  const lyrics = state.currentSong.lyrics || [];
+  if (lyrics.length === 0) return;
+
+  const activeIdx = findActiveLineIndex(lyrics, currentTime);
+  if (activeIdx === state.lastActiveKaraokeIndex) return;
+  state.lastActiveKaraokeIndex = activeIdx;
+
+  const lineNodes = el.karaokeLyricsTrack.children;
+  for (let i = 0; i < lineNodes.length; i++) {
+    const node = lineNodes[i];
+    node.classList.remove('past', 'active', 'next-1', 'next-far');
+
+    if (activeIdx === -1) {
+      if (i === 0) node.classList.add('next-1');
+      else node.classList.add('next-far');
+    } else if (i < activeIdx) {
+      node.classList.add('past');
+    } else if (i === activeIdx) {
+      node.classList.add('active');
+    } else if (i === activeIdx + 1) {
+      node.classList.add('next-1');
+    } else {
+      node.classList.add('next-far');
+    }
+  }
+
+  // Centrar suavemente la línea activa en el viewport vertical
+  if (activeIdx >= 0 && lineNodes[activeIdx]) {
+    const targetNode = lineNodes[activeIdx];
+    const viewport = el.karaokeLyricsViewport;
+    const targetTop = targetNode.offsetTop - (viewport.clientHeight / 2) + (targetNode.clientHeight / 2);
+    viewport.scrollTo({
+      top: Math.max(0, targetTop),
+      behavior: 'smooth'
+    });
+  }
+}
+
+/**
+ * Bucle de animación de alta precisión (requestAnimationFrame) leyendo audio.currentTime
+ */
+function startRenderLoop() {
+  const tick = () => {
+    if (engine.hasSource()) {
+      const current = engine.getCurrentTime();
+
+      if (state.activeTab === 'sync') {
+        if (!state.isSeekingSync) {
+          el.syncCurrentTime.textContent = formatTime(current, true);
+          el.syncSeekBar.value = current;
+        }
+      } else if (state.activeTab === 'karaoke') {
+        if (!state.isSeekingKaraoke) {
+          el.karaokeCurrentTime.textContent = formatTime(current, false);
+          el.karaokeSeekBar.value = current;
+        }
+        updateKaraokeHighlight(current);
+      }
+    }
+
+    state.rafId = requestAnimationFrame(tick);
+  };
+
+  state.rafId = requestAnimationFrame(tick);
+}
+
+/* =====================================================================
+ * Exportación .LRC y Utilidades
+ * ===================================================================== */
+function downloadLRC(song) {
+  const stats = getSyncStats(song);
+  if (!stats.isSynced) {
+    showToast('Sincroniza al menos una línea antes de exportar .LRC.');
+    return;
+  }
+
+  const content = exportLRC(song);
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+
+  const safeTitle = (song.title || 'karaoke').replace(/[^\w\sáéíóúÁÉÍÓÚñÑ-]/g, '').trim() || 'karaoke';
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${safeTitle}.lrc`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast('Archivo .LRC exportado.');
+}
+
+function showToast(message) {
+  el.toast.textContent = message;
+  el.toast.classList.remove('hidden');
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => {
+    el.toast.classList.add('hidden');
+  }, 2800);
+}
+
+// Arrancar aplicación
+init();

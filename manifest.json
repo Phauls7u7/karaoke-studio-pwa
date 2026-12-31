@@ -1,0 +1,21 @@
+{
+  "name": "Karaoke Studio PWA",
+  "short_name": "Karaoke",
+  "description": "Aplicación offline-first de karaoke con supresión vocal en tiempo real y sincronización manual de letras.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "lang": "es",
+  "categories": ["music", "entertainment", "utilities"],
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
