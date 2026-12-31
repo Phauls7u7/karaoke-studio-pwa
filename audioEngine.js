@@ -288,6 +288,86 @@ export class AudioEngine {
     return this.mediaStreamDest.stream;
   }
 
+  /**
+   * Decodifica el Blob y renderiza en modo offline (más rápido que en tiempo real)
+   * el rango [startTime, endTime] aplicando exactamente la misma cadena DSP.
+   * @param {Blob} audioBlob
+   * @param {number} startTime
+   * @param {number} endTime
+   * @param {boolean} useKaraokeAudio
+   * @param {number} vocalIntensityPercent
+   * @returns {Promise<AudioBuffer>}
+   */
+  async renderProcessedAudioBuffer(audioBlob, startTime, endTime, useKaraokeAudio, vocalIntensityPercent = 100) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const decodeCtx = this.ctx || new AudioCtx();
+    const shouldCloseDecodeCtx = !this.ctx;
+
+    try {
+      const arrayBuffer = await audioBlob.arrayBuffer();
+      const decoded = await decodeCtx.decodeAudioData(arrayBuffer.slice(0));
+
+      const safeStart = Math.max(0, Math.min(decoded.duration - 0.1, startTime));
+      const safeEnd = Math.max(safeStart + 0.1, Math.min(decoded.duration, endTime));
+      const clipDuration = safeEnd - safeStart;
+      const sampleRate = decoded.sampleRate;
+      const frameCount = Math.max(1, Math.ceil(clipDuration * sampleRate));
+
+      const offlineCtx = new OfflineAudioContext(2, frameCount, sampleRate);
+      const source = offlineCtx.createBufferSource();
+      source.buffer = decoded;
+
+      if (!useKaraokeAudio || decoded.numberOfChannels < 2) {
+        source.connect(offlineCtx.destination);
+      } else {
+        const wetRatio = Math.max(0, Math.min(1, vocalIntensityPercent / 100));
+        const dryRatio = 1 - wetRatio;
+
+        const dryGain = offlineCtx.createGain();
+        dryGain.gain.value = dryRatio;
+        source.connect(dryGain);
+        dryGain.connect(offlineCtx.destination);
+
+        const wetGain = offlineCtx.createGain();
+        wetGain.gain.value = wetRatio;
+
+        const splitter = offlineCtx.createChannelSplitter(2);
+        const rightInvert = offlineCtx.createGain();
+        rightInvert.gain.value = -1.0;
+
+        const vocalCancelSum = offlineCtx.createGain();
+        vocalCancelSum.gain.value = 0.85;
+
+        source.connect(splitter);
+        splitter.connect(vocalCancelSum, 0);
+        splitter.connect(rightInvert, 1);
+        rightInvert.connect(vocalCancelSum);
+
+        const bassFilter = offlineCtx.createBiquadFilter();
+        bassFilter.type = 'lowpass';
+        bassFilter.frequency.value = 150;
+        bassFilter.Q.value = 0.707;
+
+        const bassGain = offlineCtx.createGain();
+        bassGain.gain.value = 0.9;
+
+        source.connect(bassFilter);
+        bassFilter.connect(bassGain);
+
+        vocalCancelSum.connect(wetGain);
+        bassGain.connect(wetGain);
+        wetGain.connect(offlineCtx.destination);
+      }
+
+      source.start(0, safeStart, clipDuration);
+      return await offlineCtx.startRendering();
+    } finally {
+      if (shouldCloseDecodeCtx) {
+        decodeCtx.close().catch(() => {});
+      }
+    }
+  }
+
   destroy() {
     this.audio.pause();
     this.releaseCurrentUrl();

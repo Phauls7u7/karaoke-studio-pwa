@@ -1170,9 +1170,11 @@ function openExportModal() {
   });
 
   const format = pickSupportedVideoMimeType();
-  el.exportFormatHint.textContent = format.isMp4
-    ? 'Formato nativo detectado: MP4 (H.264 + AAC). Todo se genera localmente en tu dispositivo.'
-    : 'Tu navegador no soporta codificar MP4 directo; se exportará en formato WebM compatible.';
+  el.exportFormatHint.textContent = format.isFast
+    ? '⚡ Modo rápido activado (WebCodecs MP4): se genera sin esperar la duración del clip.'
+    : format.isMp4
+      ? 'Formato nativo detectado: MP4 (H.264 + AAC). Todo se genera localmente en tu dispositivo.'
+      : 'Tu navegador no soporta codificar MP4 directo; se exportará en formato WebM compatible.';
 
   updateTrimLabels();
   releaseExportedVideoUrl();
@@ -1280,11 +1282,11 @@ async function handleStartVideoExport() {
       endTime: state.trimEnd,
       aspectRatio: state.exportAspect,
       useKaraokeAudio: state.exportAudioMode === 'karaoke',
-      onProgress: (pct, elapsed, total) => {
+      onProgress: (pct, label) => {
         const rounded = Math.round(pct);
         el.exportProgressFill.style.width = `${rounded}%`;
         el.exportProgressPercent.textContent = `${rounded}%`;
-        el.exportProgressLabel.textContent = `Grabando ${formatTime(elapsed, false)} / ${formatTime(total, false)}`;
+        el.exportProgressLabel.textContent = label || 'Procesando...';
       }
     });
 
@@ -1301,10 +1303,11 @@ async function handleStartVideoExport() {
     el.exportResultVideo.load();
 
     const sizeMb = (result.sizeBytes / (1024 * 1024)).toFixed(1);
-    el.exportReadyInfo.textContent = `Listo: ${result.extension.toUpperCase()} • ${formatTime(result.duration, false)} • ${sizeMb} MB`;
+    const speedTag = result.elapsedSec ? ` • generado en ${result.elapsedSec}s` : '';
+    el.exportReadyInfo.textContent = `Listo: ${result.extension.toUpperCase()} • ${formatTime(result.duration, false)} • ${sizeMb} MB${speedTag}`;
     el.btnDownloadExport.textContent = `Guardar .${result.extension.toUpperCase()}`;
     showExportStep('ready');
-    showToast(`Video .${result.extension.toUpperCase()} listo para guardar.`);
+    showToast(`Video .${result.extension.toUpperCase()} listo${speedTag}.`);
   } catch (err) {
     showExportStep('config');
     showToast(err?.message || 'Error al generar el video.');

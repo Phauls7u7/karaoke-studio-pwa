@@ -1,4 +1,4 @@
-const CACHE_NAME = 'karaoke-studio-v3';
+const CACHE_NAME = 'karaoke-studio-v4';
 const APP_SHELL = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const APP_SHELL = [
   './db.js',
   './syncManager.js',
   './videoExporter.js',
+  './vendor/mp4-muxer.mjs',
   './manifest.json',
   './icon.svg'
 ];
