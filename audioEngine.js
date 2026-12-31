@@ -30,6 +30,7 @@ export class AudioEngine {
     this.bassFilter = null;
     this.bassGain = null;
     this.masterGain = null;
+    this.mediaStreamDest = null;
 
     this.currentObjectUrl = null;
     this.isInitialized = false;
@@ -271,11 +272,33 @@ export class AudioEngine {
     return Boolean(this.audio.src);
   }
 
+  /**
+   * Crea (si no existe) y devuelve un MediaStream con el audio procesado (Dry/Wet actual)
+   * para integrarlo con MediaRecorder al exportar video karaoke.
+   * @returns {MediaStream}
+   */
+  getCaptureStream() {
+    if (!this.isInitialized) {
+      this.initGraph();
+    }
+    if (!this.mediaStreamDest) {
+      this.mediaStreamDest = this.ctx.createMediaStreamDestination();
+      this.masterGain.connect(this.mediaStreamDest);
+    }
+    return this.mediaStreamDest.stream;
+  }
+
   destroy() {
     this.audio.pause();
     this.releaseCurrentUrl();
     this.audio.removeAttribute('src');
     this.audio.load();
+    if (this.mediaStreamDest) {
+      try {
+        this.masterGain?.disconnect(this.mediaStreamDest);
+      } catch (_) {}
+      this.mediaStreamDest = null;
+    }
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;

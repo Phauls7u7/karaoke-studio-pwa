@@ -135,6 +135,15 @@
         </div>
 
         <div id="karaokeStage" class="karaoke-stage hidden">
+          <!-- Botón de exportar video MP4 / recortar -->
+          <button id="btnOpenExport" class="floating-pill-btn top-left" aria-label="Exportar video MP4" title="Recortar y exportar MP4">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="23 7 16 12 23 17 23 7"/>
+              <rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
+            </svg>
+            <span>MP4</span>
+          </button>
+
           <!-- Botón de pantalla completa -->
           <button id="btnFullscreen" class="floating-icon-btn top-right" aria-label="Modo pantalla completa" title="Pantalla completa">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -279,6 +288,105 @@
           <button type="submit" id="btnSaveSong" class="primary-btn">Guardar Canción</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Recortar y Exportar Video MP4 -->
+  <div id="exportModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="exportModalTitle">Recortar y Exportar Video</h2>
+        <button id="btnCloseExportModal" class="icon-btn" aria-label="Cerrar">✕</button>
+      </div>
+
+      <div class="export-body">
+        <!-- Vista previa en vivo o video final -->
+        <div class="export-preview-box">
+          <canvas id="exportPreviewCanvas" class="export-canvas"></canvas>
+          <video id="exportResultVideo" class="export-result-video hidden" controls playsinline></video>
+        </div>
+
+        <!-- Configuración de formato, audio y recorte -->
+        <div id="exportConfigPanel" class="export-options-grid">
+          <div class="export-option-row">
+            <span class="option-label">Formato</span>
+            <div class="segmented-group" role="group" aria-label="Relación de aspecto">
+              <button type="button" class="seg-btn active" data-aspect="9:16">9:16</button>
+              <button type="button" class="seg-btn" data-aspect="16:9">16:9</button>
+              <button type="button" class="seg-btn" data-aspect="1:1">1:1</button>
+            </div>
+          </div>
+
+          <div class="export-option-row">
+            <span class="option-label">Audio</span>
+            <div class="segmented-group" role="group" aria-label="Audio del video">
+              <button type="button" class="seg-btn active" data-export-audio="karaoke">Karaoke</button>
+              <button type="button" class="seg-btn" data-export-audio="original">Original</button>
+            </div>
+          </div>
+
+          <!-- Controles de recorte antes de guardar -->
+          <div class="trim-card">
+            <div class="trim-header">
+              <h3>Recortar antes de guardar</h3>
+              <span id="trimDurationBadge" class="badge synced">Clip: 00:00</span>
+            </div>
+
+            <div class="trim-control">
+              <div class="trim-label-row">
+                <label for="trimStartRange">Inicio: <strong id="trimStartLabel">00:00.00</strong></label>
+                <button type="button" id="btnSetTrimStart" class="text-btn">Usar actual</button>
+              </div>
+              <input id="trimStartRange" type="range" class="range-slider" min="0" max="100" step="0.1" value="0" />
+            </div>
+
+            <div class="trim-control">
+              <div class="trim-label-row">
+                <label for="trimEndRange">Fin: <strong id="trimEndLabel">00:00.00</strong></label>
+                <button type="button" id="btnSetTrimEnd" class="text-btn">Usar actual</button>
+              </div>
+              <input id="trimEndRange" type="range" class="range-slider" min="0" max="100" step="0.1" value="100" />
+            </div>
+
+            <div class="trim-actions-row">
+              <button type="button" id="btnResetTrim" class="text-btn">Canción completa</button>
+              <button type="button" id="btnPreviewTrim" class="secondary-btn">▶ Probar recorte</button>
+            </div>
+          </div>
+
+          <p id="exportFormatHint" class="form-hint">Se genera localmente sin subir archivos a ningún servidor.</p>
+        </div>
+
+        <!-- Barra de progreso durante la grabación -->
+        <div id="exportProgressBox" class="export-progress-box hidden">
+          <div class="export-progress-top">
+            <span id="exportProgressLabel">Grabando video...</span>
+            <span id="exportProgressPercent" class="time-mono">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="exportProgressFill" class="progress-fill"></div>
+          </div>
+          <p class="form-hint">Mantén esta pantalla abierta mientras se genera tu clip.</p>
+        </div>
+
+        <!-- Info del video listo -->
+        <p id="exportReadyInfo" class="export-ready-info hidden"></p>
+
+        <!-- Botones de acción -->
+        <div id="exportFooterConfig" class="export-footer">
+          <button type="button" id="btnCancelExportConfig" class="secondary-btn">Cancelar</button>
+          <button type="button" id="btnStartExport" class="primary-btn">Generar Video</button>
+        </div>
+
+        <div id="exportFooterRecording" class="export-footer hidden">
+          <button type="button" id="btnAbortExport" class="secondary-btn" style="grid-column: 1 / -1;">Cancelar grabación</button>
+        </div>
+
+        <div id="exportFooterReady" class="export-footer hidden">
+          <button type="button" id="btnEditTrimAgain" class="secondary-btn">Recortar otro</button>
+          <button type="button" id="btnDownloadExport" class="primary-btn">Guardar Video</button>
+        </div>
+      </div>
     </div>
   </div>
 

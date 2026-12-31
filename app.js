@@ -24,6 +24,7 @@ import {
   getSyncStats,
   createInstrumentalLine
 } from './syncManager.js';
+import { VideoExporter, pickSupportedVideoMimeType } from './videoExporter.js';
 
 // Estado global de la aplicación
 const state = {
@@ -41,10 +42,19 @@ const state = {
   pendingImportedLyrics: null, // Usado si el usuario importa un .lrc dentro del modal
   deferredInstallPrompt: null,
   rafId: null,
-  toastTimer: null
+  toastTimer: null,
+  // Estado de recorte y exportación de video
+  exportAspect: '9:16',
+  exportAudioMode: 'karaoke',
+  trimStart: 0,
+  trimEnd: 0,
+  isPreviewingTrim: false,
+  exportedVideo: null,
+  exportedVideoUrl: null
 };
 
 const engine = new AudioEngine();
+const exporter = new VideoExporter();
 
 // Referencias del DOM
 const el = {
@@ -87,6 +97,7 @@ const el = {
   // Karaoke
   karaokeEmptyState: document.getElementById('karaokeEmptyState'),
   karaokeStage: document.getElementById('karaokeStage'),
+  btnOpenExport: document.getElementById('btnOpenExport'),
   btnFullscreen: document.getElementById('btnFullscreen'),
   karaokeLyricsViewport: document.getElementById('karaokeLyricsViewport'),
   karaokeLyricsTrack: document.getElementById('karaokeLyricsTrack'),
@@ -107,7 +118,7 @@ const el = {
   // Speed buttons (presentes en Sync y Karaoke)
   speedButtons: document.querySelectorAll('.speed-btn'),
 
-  // Modal
+  // Modal Canción
   songModal: document.getElementById('songModal'),
   modalTitle: document.getElementById('modalTitle'),
   btnCloseModal: document.getElementById('btnCloseModal'),
@@ -121,6 +132,38 @@ const el = {
   inputLyrics: document.getElementById('inputLyrics'),
   inputLrcFile: document.getElementById('inputLrcFile'),
   btnSaveSong: document.getElementById('btnSaveSong'),
+
+  // Modal Exportar MP4 + Recorte
+  exportModal: document.getElementById('exportModal'),
+  btnCloseExportModal: document.getElementById('btnCloseExportModal'),
+  exportPreviewCanvas: document.getElementById('exportPreviewCanvas'),
+  exportResultVideo: document.getElementById('exportResultVideo'),
+  exportConfigPanel: document.getElementById('exportConfigPanel'),
+  aspectButtons: document.querySelectorAll('[data-aspect]'),
+  exportAudioButtons: document.querySelectorAll('[data-export-audio]'),
+  trimDurationBadge: document.getElementById('trimDurationBadge'),
+  trimStartRange: document.getElementById('trimStartRange'),
+  trimEndRange: document.getElementById('trimEndRange'),
+  trimStartLabel: document.getElementById('trimStartLabel'),
+  trimEndLabel: document.getElementById('trimEndLabel'),
+  btnSetTrimStart: document.getElementById('btnSetTrimStart'),
+  btnSetTrimEnd: document.getElementById('btnSetTrimEnd'),
+  btnResetTrim: document.getElementById('btnResetTrim'),
+  btnPreviewTrim: document.getElementById('btnPreviewTrim'),
+  exportFormatHint: document.getElementById('exportFormatHint'),
+  exportProgressBox: document.getElementById('exportProgressBox'),
+  exportProgressLabel: document.getElementById('exportProgressLabel'),
+  exportProgressPercent: document.getElementById('exportProgressPercent'),
+  exportProgressFill: document.getElementById('exportProgressFill'),
+  exportReadyInfo: document.getElementById('exportReadyInfo'),
+  exportFooterConfig: document.getElementById('exportFooterConfig'),
+  exportFooterRecording: document.getElementById('exportFooterRecording'),
+  exportFooterReady: document.getElementById('exportFooterReady'),
+  btnCancelExportConfig: document.getElementById('btnCancelExportConfig'),
+  btnStartExport: document.getElementById('btnStartExport'),
+  btnAbortExport: document.getElementById('btnAbortExport'),
+  btnEditTrimAgain: document.getElementById('btnEditTrimAgain'),
+  btnDownloadExport: document.getElementById('btnDownloadExport'),
 
   toast: document.getElementById('toast')
 };
@@ -361,6 +404,82 @@ function bindEvents() {
       setFullscreenVisualState(false);
     }
   });
+
+  // Modal Exportar MP4 + Recorte
+  el.btnOpenExport.addEventListener('click', openExportModal);
+  el.btnCloseExportModal.addEventListener('click', closeExportModal);
+  el.btnCancelExportConfig.addEventListener('click', closeExportModal);
+  el.exportModal.addEventListener('click', (e) => {
+    if (e.target === el.exportModal && !exporter.isExporting) closeExportModal();
+  });
+
+  el.aspectButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.exportAspect = btn.dataset.aspect;
+      el.aspectButtons.forEach((b) => b.classList.toggle('active', b === btn));
+      refreshExportPreviewFrame(state.trimStart);
+    });
+  });
+
+  el.exportAudioButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.exportAudioMode = btn.dataset.exportAudio;
+      el.exportAudioButtons.forEach((b) => b.classList.toggle('active', b === btn));
+      refreshExportPreviewFrame(state.trimStart);
+    });
+  });
+
+  el.trimStartRange.addEventListener('input', () => {
+    const val = parseFloat(el.trimStartRange.value);
+    state.trimStart = Math.min(val, Math.max(0, state.trimEnd - 1));
+    el.trimStartRange.value = String(state.trimStart);
+    updateTrimLabels();
+    refreshExportPreviewFrame(state.trimStart);
+  });
+
+  el.trimEndRange.addEventListener('input', () => {
+    const val = parseFloat(el.trimEndRange.value);
+    state.trimEnd = Math.max(val, state.trimStart + 1);
+    el.trimEndRange.value = String(state.trimEnd);
+    updateTrimLabels();
+    refreshExportPreviewFrame(state.trimEnd);
+  });
+
+  el.btnSetTrimStart.addEventListener('click', () => {
+    const cur = roundTime(engine.getCurrentTime());
+    state.trimStart = Math.min(cur, Math.max(0, state.trimEnd - 1));
+    el.trimStartRange.value = String(state.trimStart);
+    updateTrimLabels();
+    refreshExportPreviewFrame(state.trimStart);
+  });
+
+  el.btnSetTrimEnd.addEventListener('click', () => {
+    const dur = engine.getDuration() || state.trimEnd;
+    const cur = roundTime(engine.getCurrentTime());
+    state.trimEnd = Math.min(dur, Math.max(cur, state.trimStart + 1));
+    el.trimEndRange.value = String(state.trimEnd);
+    updateTrimLabels();
+    refreshExportPreviewFrame(state.trimEnd);
+  });
+
+  el.btnResetTrim.addEventListener('click', () => {
+    const dur = engine.getDuration() || 0;
+    state.trimStart = 0;
+    state.trimEnd = dur;
+    el.trimStartRange.value = '0';
+    el.trimEndRange.value = String(dur);
+    updateTrimLabels();
+    refreshExportPreviewFrame(0);
+  });
+
+  el.btnPreviewTrim.addEventListener('click', handleTogglePreviewTrim);
+  el.btnStartExport.addEventListener('click', handleStartVideoExport);
+  el.btnAbortExport.addEventListener('click', () => {
+    exporter.cancel();
+    showToast('Grabación cancelada.');
+  });
+  el.btnEditTrimAgain.addEventListener('click', () => showExportStep('config'));
+  el.btnDownloadExport.addEventListener('click', handleDownloadExportedVideo);
 }
 
 /* =====================================================================
@@ -1001,12 +1120,221 @@ function startRenderLoop() {
         }
         updateKaraokeHighlight(current);
       }
+
+      if (state.isPreviewingTrim && !exporter.isExporting) {
+        refreshExportPreviewFrame(current);
+        if (current >= state.trimEnd || !engine.isPlaying()) {
+          stopTrimPreview();
+        }
+      }
     }
 
     state.rafId = requestAnimationFrame(tick);
   };
 
   state.rafId = requestAnimationFrame(tick);
+}
+
+/* =====================================================================
+ * Recortar y Exportar Video MP4 (Canvas + MediaRecorder)
+ * ===================================================================== */
+function openExportModal() {
+  if (!state.currentSong || !engine.hasSource()) {
+    showToast('Carga y selecciona una canción primero.');
+    return;
+  }
+
+  const duration = engine.getDuration() || state.currentSong.duration || 0;
+  if (duration <= 0) {
+    showToast('Espera a que cargue la duración del audio.');
+    return;
+  }
+
+  stopTrimPreview();
+  engine.pause();
+
+  state.trimStart = 0;
+  state.trimEnd = roundTime(duration);
+  state.exportAudioMode = state.isKaraokeMode ? 'karaoke' : 'original';
+
+  el.trimStartRange.min = '0';
+  el.trimStartRange.max = String(duration);
+  el.trimStartRange.value = '0';
+
+  el.trimEndRange.min = '0';
+  el.trimEndRange.max = String(duration);
+  el.trimEndRange.value = String(duration);
+
+  el.exportAudioButtons.forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.exportAudio === state.exportAudioMode);
+  });
+
+  const format = pickSupportedVideoMimeType();
+  el.exportFormatHint.textContent = format.isMp4
+    ? 'Formato nativo detectado: MP4 (H.264 + AAC). Todo se genera localmente en tu dispositivo.'
+    : 'Tu navegador no soporta codificar MP4 directo; se exportará en formato WebM compatible.';
+
+  updateTrimLabels();
+  releaseExportedVideoUrl();
+  showExportStep('config');
+  el.exportModal.classList.remove('hidden');
+  refreshExportPreviewFrame(state.trimStart);
+}
+
+function closeExportModal() {
+  if (exporter.isExporting) {
+    exporter.cancel();
+  }
+  stopTrimPreview();
+  el.exportResultVideo.pause();
+  el.exportModal.classList.add('hidden');
+}
+
+function showExportStep(step) {
+  const isConfig = step === 'config';
+  const isRecording = step === 'recording';
+  const isReady = step === 'ready';
+
+  el.exportConfigPanel.classList.toggle('hidden', !isConfig);
+  el.exportFooterConfig.classList.toggle('hidden', !isConfig);
+
+  el.exportProgressBox.classList.toggle('hidden', !isRecording);
+  el.exportFooterRecording.classList.toggle('hidden', !isRecording);
+
+  el.exportReadyInfo.classList.toggle('hidden', !isReady);
+  el.exportFooterReady.classList.toggle('hidden', !isReady);
+
+  el.exportPreviewCanvas.classList.toggle('hidden', isReady);
+  el.exportResultVideo.classList.toggle('hidden', !isReady);
+}
+
+function updateTrimLabels() {
+  const clipDuration = Math.max(0, state.trimEnd - state.trimStart);
+  el.trimStartLabel.textContent = formatTime(state.trimStart, true);
+  el.trimEndLabel.textContent = formatTime(state.trimEnd, true);
+  el.trimDurationBadge.textContent = `Clip: ${formatTime(clipDuration, false)}`;
+}
+
+function refreshExportPreviewFrame(time) {
+  if (!state.currentSong) return;
+  const useKaraoke = state.exportAudioMode === 'karaoke';
+  exporter.previewFrame(
+    el.exportPreviewCanvas,
+    state.currentSong,
+    time,
+    state.trimStart,
+    state.trimEnd,
+    state.exportAspect,
+    useKaraoke
+  );
+}
+
+async function handleTogglePreviewTrim() {
+  if (state.isPreviewingTrim) {
+    stopTrimPreview();
+    return;
+  }
+
+  try {
+    await engine.unlockContext();
+    engine.setKaraokeEnabled(state.exportAudioMode === 'karaoke');
+    engine.seek(state.trimStart);
+    await engine.play();
+    state.isPreviewingTrim = true;
+    el.btnPreviewTrim.textContent = '■ Detener prueba';
+  } catch (err) {
+    showToast('No se pudo reproducir la vista previa.');
+    console.error(err);
+  }
+}
+
+function stopTrimPreview() {
+  if (!state.isPreviewingTrim) return;
+  state.isPreviewingTrim = false;
+  engine.pause();
+  engine.setKaraokeEnabled(state.isKaraokeMode);
+  el.btnPreviewTrim.textContent = '▶ Probar recorte';
+}
+
+async function handleStartVideoExport() {
+  if (!state.currentSong) return;
+  if (state.trimEnd - state.trimStart < 1) {
+    showToast('El recorte debe durar al menos 1 segundo.');
+    return;
+  }
+
+  stopTrimPreview();
+  releaseExportedVideoUrl();
+  showExportStep('recording');
+
+  el.exportProgressFill.style.width = '0%';
+  el.exportProgressPercent.textContent = '0%';
+  el.exportProgressLabel.textContent = 'Preparando grabación...';
+
+  try {
+    const result = await exporter.exportClip({
+      canvas: el.exportPreviewCanvas,
+      engine,
+      song: state.currentSong,
+      startTime: state.trimStart,
+      endTime: state.trimEnd,
+      aspectRatio: state.exportAspect,
+      useKaraokeAudio: state.exportAudioMode === 'karaoke',
+      onProgress: (pct, elapsed, total) => {
+        const rounded = Math.round(pct);
+        el.exportProgressFill.style.width = `${rounded}%`;
+        el.exportProgressPercent.textContent = `${rounded}%`;
+        el.exportProgressLabel.textContent = `Grabando ${formatTime(elapsed, false)} / ${formatTime(total, false)}`;
+      }
+    });
+
+    if (!result) {
+      // Exportación cancelada por el usuario
+      showExportStep('config');
+      refreshExportPreviewFrame(state.trimStart);
+      return;
+    }
+
+    state.exportedVideo = result;
+    state.exportedVideoUrl = URL.createObjectURL(result.blob);
+    el.exportResultVideo.src = state.exportedVideoUrl;
+    el.exportResultVideo.load();
+
+    const sizeMb = (result.sizeBytes / (1024 * 1024)).toFixed(1);
+    el.exportReadyInfo.textContent = `Listo: ${result.extension.toUpperCase()} • ${formatTime(result.duration, false)} • ${sizeMb} MB`;
+    el.btnDownloadExport.textContent = `Guardar .${result.extension.toUpperCase()}`;
+    showExportStep('ready');
+    showToast(`Video .${result.extension.toUpperCase()} listo para guardar.`);
+  } catch (err) {
+    showExportStep('config');
+    showToast(err?.message || 'Error al generar el video.');
+    console.error(err);
+  }
+}
+
+function handleDownloadExportedVideo() {
+  if (!state.exportedVideo || !state.exportedVideoUrl) return;
+  const safeTitle = (state.currentSong?.title || 'karaoke')
+    .replace(/[^\w\sáéíóúÁÉÍÓÚñÑ-]/g, '')
+    .trim() || 'karaoke';
+  const a = document.createElement('a');
+  a.href = state.exportedVideoUrl;
+  a.download = `${safeTitle}-${state.exportAudioMode}.${state.exportedVideo.extension}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  showToast(`Descargando ${a.download}`);
+}
+
+function releaseExportedVideoUrl() {
+  if (state.exportedVideoUrl) {
+    el.exportResultVideo.pause();
+    el.exportResultVideo.removeAttribute('src');
+    el.exportResultVideo.load();
+    URL.revokeObjectURL(state.exportedVideoUrl);
+    state.exportedVideoUrl = null;
+  }
+  state.exportedVideo = null;
 }
 
 /* =====================================================================
